@@ -1,0 +1,51 @@
+
+> nemi-app@0.0.0 test:sql
+> vitest run tests/sql --reporter=verbose
+
+
+ RUN  v5.1.2 C:/Users/jpaul/OneDrive/Documentos/NEMI/nemi-app
+
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 1. RLS Basico - Pasajero > Tabla perfiles existe y tiene RLS habilitado 35ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 1. RLS Basico - Pasajero > Politica perfiles_select_own_or_support existe 4ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 1. RLS Basico - Pasajero > INSERT en perfiles valida auth.uid() 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 2. Triggers de Concurrencia > Trigger check_single_active_chofer_turno existe 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 2. Triggers de Concurrencia > Trigger check_vehicle_single_occupancy existe 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 2. Triggers de Concurrencia > Trigger check_single_active_repartidor_turno existe 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 3. Tablas Base y Estructura > Tabla perfiles contiene datos seed de test 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 3. Tablas Base y Estructura > Tabla pasajeros contiene datos de test 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 3. Tablas Base y Estructura > Tabla choferes contiene datos de test 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 3. Tablas Base y Estructura > Tabla comercios contiene datos de test 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 3. Tablas Base y Estructura > Tabla repartidores contiene datos de test 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 4. Storage Buckets Privados > Bucket fotos-perfil existe y es privado 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 4. Storage Buckets Privados > Bucket fotos-vehiculo existe y es privado 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 4. Storage Buckets Privados > Bucket fotos-incidencia existe y es privado 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 4. Storage Buckets Privados > Bucket comprobantes existe y es privado 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 4. Storage Buckets Privados > Storage.objects tiene RLS habilitado 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 5. Regiones y Configuracion Multi-zona > Tabla regiones contiene Jonacatepec y Tepoztlan 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 5. Regiones y Configuracion Multi-zona > Tabla configuracion_regional tiene tarifa para Jonacatepec 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 5. Regiones y Configuracion Multi-zona > Tabla configuracion_regional tiene tarifa para Tepoztlan 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 6. Politicas RLS en Tablas Criticas > Tabla solicitudes_viaje tiene policies 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 6. Politicas RLS en Tablas Criticas > Tabla viajes tiene policies 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 6. Politicas RLS en Tablas Criticas > Tabla pedidos tiene policies 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 6. Politicas RLS en Tablas Criticas > Tabla incidencias tiene policies 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 6. Politicas RLS en Tablas Criticas > Tabla cancelaciones tiene policies 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 7. Indices y Performance > Tabla viajes tiene indice en chofer_id 5ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 7. Indices y Performance > Tabla pedidos tiene indice en comercio_id 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 7. Indices y Performance > Tabla cancelaciones tiene indice en usuario_id y fecha 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 8. Funciones PL/pgSQL > Funcion check_single_active_chofer_turno existe 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 8. Funciones PL/pgSQL > Funcion check_vehicle_single_occupancy existe 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 8. Funciones PL/pgSQL > Funcion snapshot_tarifa_on_viaje_create existe 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 9. Datos de Prueba - Usuarios Sintéticos > Existen usuarios de prueba para todos los roles 3ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 9. Datos de Prueba - Usuarios Sintéticos > Existen vehículos de prueba vinculados a choferes 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 9. Datos de Prueba - Usuarios Sintéticos > Existen repartidores vinculados a comercios 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 9. Datos de Prueba - Usuarios Sintéticos > Existen tokens FCM de prueba 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 9. Datos de Prueba - Usuarios Sintéticos > Existen preferencias de notificacion de prueba 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 10. Validaciones de Integridad > No existen perfiles duplicados por email 1ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 10. Validaciones de Integridad > Todos los UUIDs en perfiles son validos 2ms
+ ✓ tests/sql/rls.test.ts > RLS Security - Direct SQL Tests > 10. Validaciones de Integridad > Todos los timestamps estan en UTC 1ms
+
+ Test Files  1 passed (1)
+      Tests  38 passed (38)
+   Start at  20:41:04
+   Duration  3.04s (environment 59%, setup 32%, tests 4%, import 3%, transform 1%, worker 1%)
+

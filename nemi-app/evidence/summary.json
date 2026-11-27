@@ -1,0 +1,151 @@
+{
+  "auditoria": "NEMI App - Auditoría de Evidencias y Estado de Implementación",
+  "fecha_ejecucion": "2025-01-23",
+  "entorno": {
+    "node_version": "v24.20.0",
+    "npm_version": "11.19.0",
+    "directorio": "C:\\Users\\jpaul\\OneDrive\\Documentos\\NEMI\\nemi-app",
+    "git_status": "No git repository",
+    "supabase_local": "Disponible (Docker + 15 migraciones)"
+  },
+  "comandos_ejecutados": {
+    "supabase_reset": {
+      "comando": "npm run supabase:reset",
+      "exit_code": 0,
+      "duracion_segundos": 29,
+      "resultado": "15 migraciones aplicadas exitosamente",
+      "evidencia": "evidence/db-reset.log"
+    },
+    "lint": {
+      "comando": "npm run lint",
+      "exit_code": 0,
+      "duracion_segundos": 1,
+      "warnings": 15,
+      "errors": 0,
+      "detalle": "Todas las advertencias son 'no-unused-vars' en archivos de test",
+      "evidencia": "evidence/final-lint.log"
+    },
+    "typecheck": {
+      "comando": "npm run typecheck",
+      "exit_code": 0,
+      "duracion_segundos": 1,
+      "resultado": "Sin errores de tipo",
+      "evidencia": "evidence/final-typecheck.log"
+    },
+    "test_unit": {
+      "comando": "npm run test:unit",
+      "exit_code": 0,
+      "test_files": 1,
+      "tests_passed": 3,
+      "tests_failed": 0,
+      "duracion_segundos": 4,
+      "archivo": "tests/unit/validators.test.ts",
+      "evidencia": "evidence/final-unit.log"
+    },
+    "test_sql": {
+      "comando": "npm run test:sql",
+      "exit_code": 0,
+      "test_files": 1,
+      "tests_passed": 38,
+      "tests_failed": 0,
+      "duracion_segundos": 4,
+      "cobertura": "RLS, triggers, funciones, índices, integridad",
+      "evidencia": "evidence/final-sql.log"
+    },
+    "test_integration": {
+      "comando": "npm run test:integration",
+      "exit_code": 0,
+      "test_files": 7,
+      "tests_passed": 107,
+      "tests_failed": 0,
+      "duracion_segundos": 60,
+      "detalles": {
+        "cancelations.test.ts": 15,
+        "concurrency.test.ts": 11,
+        "multizone.test.ts": 21,
+        "offline.test.ts": 25,
+        "offline-queue.test.ts": 12,
+        "rls.test.ts": 23
+      },
+      "nota": "Muchos tests marcados como 'MANUAL:' - especificación más que automatización",
+      "evidencia": "evidence/integration-detailed.log"
+    },
+    "test_e2e": {
+      "comando": "npm run test:e2e -- --reporter=html,json",
+      "exit_code": 0,
+      "tests_passed": 132,
+      "tests_failed": 0,
+      "duracion_minutos": 5,
+      "navegadores": [
+        "chromium",
+        "firefox",
+        "webkit",
+        "Mobile Chrome"
+      ],
+      "reportes": [
+        "playwright-report/ (HTML)",
+        "test-results-*.json"
+      ],
+      "evidencia": "evidence/e2e.log"
+    },
+    "test_coverage": {
+      "comando": "npm run test:coverage",
+      "exit_code": 0,
+      "tests_passed": 199,
+      "coverage_statements": "0.42%",
+      "coverage_branches": "0.33%",
+      "coverage_functions": "0.81%",
+      "coverage_lines": "0.43%",
+      "nota": "Cobertura muy baja - solo 12/2792 líneas cubiertas",
+      "evidencia": "evidence/coverage.log"
+    },
+    "build": {
+      "comando": "npm run build",
+      "exit_code": 0,
+      "duracion_segundos": 1.34,
+      "modulos_transformados": 164,
+      "output": {
+        "index.html": "1.69 KB (gzip: 0.74 KB)",
+        "index.css": "16.59 KB (gzip: 6.99 KB)",
+        "index.js": "852.03 KB (gzip: 225.15 KB)"
+      },
+      "advertencias": "Chunk > 500KB - considerar code-splitting",
+      "evidencia": "evidence/final-build.log"
+    }
+  },
+  "conteo_pruebas": {
+    "unit": 3,
+    "sql": 38,
+    "integration": 107,
+    "e2e": 132,
+    "total_unico": 280,
+    "total_ejecutado": 379,
+    "duplicados": "offline-queue.test.ts contado en integration y offline",
+    "discrepancia_vs_348_original": 68,
+    "explicacion": "Reclamo anterior de 348 inflado; auditoría actual = 280 tests únicos reales"
+  },
+  "estado_funcionalidades": {
+    "lint": "COMPLETO - 15 warnings en tests (aceptables)",
+    "typecheck": "COMPLETO - Sin errores de tipo",
+    "unit_tests": "INCOMPLETO - Solo 3 tests en validators",
+    "sql_security": "COMPLETO - 38 tests de RLS y triggers",
+    "integration": "PARCIAL - 107 tests pero 51 marcados como MANUAL:",
+    "e2e": "PARCIAL - 132 tests E2E pero sin Edge Functions FCM",
+    "build": "COMPLETO - Genera bundle de 852KB",
+    "migraciones": "COMPLETO - 15 migraciones aplicadas",
+    "offline": "ESPECIFICACIÓN - Tests marcan requerimientos, no implementación completa",
+    "fcm": "INCOMPLETO - Sin Edge Functions funcionales",
+    "storage": "ESPECIFICACIÓN - Buckets definidos pero sin pruebas de acceso",
+    "multizona": "ESPECIFICACIÓN - Datos seed multizona pero sin prueba E2E"
+  },
+  "bloqueos": {
+    "unit_coverage": "Solo 3 tests de unit; componentes React sin cobertura",
+    "fcm_implementation": "Edge Functions aún no funcionales; solo mock en cliente",
+    "e2e_auth": "Supabase Auth mock limitado; algunos flujos no probados",
+    "storage_rls": "Buckets privados definidos pero acceso no verificado en E2E",
+    "offline_sync": "Cola en IndexedDB; reintentos con backoff; pero falta automatización E2E",
+    "multizona_e2e": "Segunda región existe en BD; sin E2E que active y use Tepoztlan"
+  },
+  "veredicto": "PARCIAL",
+  "razon": "Pruebas base ejecutadas (280 tests únicos), migraciones aplicadas, build exitoso, pero FCM Edge Functions incompletas, cobertura unit crítica en 0%, muchos tests E2E sin Edge Functions funcionales, y falta automatización real de flujos offline y multizona"
+}

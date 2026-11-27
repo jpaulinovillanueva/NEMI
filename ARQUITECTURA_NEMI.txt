@@ -1,0 +1,481 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                     🏗️  ARQUITECTURA NEMI (COMPLETA)                       ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+
+CAPAS DE LA APLICACIÓN
+═══════════════════════════════════════════════════════════════════════════════
+
+                                 🎨 UI LAYER
+                           (React Components)
+         ┌─────────────────────────────────────────────────┐
+         │                                                 │
+         │  RegistroForm  SolicitarViaje  MapPinSelector  │
+         │  DashboardPasajero  ViajeDetalle  etc...       │
+         │                                                 │
+         │  (26 archivos, 4 listos + resto por hacer)    │
+         └──────────┬──────────────────────────────────────┘
+                    │
+                    ↓
+            🪝 HOOKS + STORES
+         ┌──────────────────────┐
+         │  useAuth()           │
+         │  useGeolocalizacion()│
+         │  useViajeStore()     │
+         │  useNotificacion()   │
+         │  (5 hooks + 4 stores)│
+         └──────────┬───────────┘
+                    │
+                    ↓
+       🛠️ BUSINESS LOGIC LAYER (Servicios)
+   ┌─────────────────────────────────────────┐
+   │                                         │
+   │  authService          viajeService      │
+   │  choferService        comercioService   │
+   │  repartidorService    soporteService    │
+   │  notificationService  syncService       │
+   │                                         │
+   │  (8 servicios completos, ~4000 líneas) │
+   └──────────┬──────────────────────────────┘
+              │
+              ↓
+   💾 DATA LAYER (IndexedDB + Supabase)
+   
+   ┌─────────────────────────────────────────────────┐
+   │                                                 │
+   │         CUANDO HAY CONEXIÓN (Online)            │
+   │                                                 │
+   │         ↓                                       │
+   │    Supabase Auth                                │
+   │    Supabase PostgreSQL (24 tablas)              │
+   │    Supabase Storage (Fotos)                     │
+   │                                                 │
+   └──────────────┬──────────────────────────────────┘
+                  │
+   ┌──────────────┴──────────────────────────────────┐
+   │                                                 │
+   │       CUANDO NO HAY CONEXIÓN (Offline)         │
+   │                                                 │
+   │       ↓                                         │
+   │   IndexedDB                                     │
+   │   • solicitudes                                 │
+   │   • viajes                                      │
+   │   • pedidos                                     │
+   │   • perfiles (caché)                            │
+   │   • mapas_offline                               │
+   │   • cola_sincronizacion                         │
+   │                                                 │
+   └─────────────────────────────────────────────────┘
+
+
+FLUJO DE UNA SOLICITUD DE VIAJE
+═══════════════════════════════════════════════════════════════════════════════
+
+   USUARIO HACE CLIC "Solicitar viaje"
+              ↓
+   <SolicitarViaje /> componente
+              ↓
+   Usuario selecciona origen y destino (MapPinSelector)
+              ↓
+   Usuario escribe referencia local
+              ↓
+   Haz clic "Buscar"
+              ↓
+   viajeService.crearSolicitud() [Lógica de negocio]
+              ↓
+   ¿Hay conexión?
+   
+   SÍ ────────────────────────────────────────────────
+   │
+   └─→ Supabase PostgreSQL
+       └─→ Tabla solicitudes_viaje INSERT
+           └─→ Trigger: calcular_tarifa
+               └─→ RLS: Verifica auth.uid()
+                   └─→ Si ok → Guardado
+                   └─→ Si error → Rechazo
+   
+   NO ────────────────────────────────────────────────
+   │
+   └─→ IndexedDB
+       └─→ solicitudes (guardar localmente)
+           └─→ cola_sincronizacion (marca como pendiente)
+               └─→ App funciona normalmente
+   
+   CUANDO VUELVE LA CONEXIÓN
+   │
+   └─→ syncManager detecta online
+       └─→ Revisa cola_sincronizacion
+           └─→ Por cada operación pendiente:
+               └─→ Intenta enviar a Supabase
+                   └─→ Si ok → Marca como sincronizado
+                   └─→ Si error → Reintenta en 10 segundos
+   
+   EN PARALELO (Siempre)
+   │
+   └─→ notificationService recibe evento
+       └─→ Firebase Cloud Messaging
+           └─→ Envía push a choferes activos
+               └─→ Suena con tono urgente
+                   └─→ Chofer acepta
+                       └─→ Se actualiza estado a "aceptada"
+
+
+QUIÉN VE QUÉ (Row Level Security - RLS)
+═══════════════════════════════════════════════════════════════════════════════
+
+   TABLA: solicitudes_viaje
+   
+   ┌──────────────────────────────────────────────────┐
+   │                                                  │
+   │  RLS POLICY: "Users can only see their own"      │
+   │                                                  │
+   │  SELECT solicitudes_viaje                        │
+   │  WHERE pasajero_id = auth.uid()                  │
+   │                                                  │
+   └──────────────────────────────────────────────────┘
+   
+   RESULTADO:
+   • Pasajero Juan VE su propia solicitud
+   • Pasajero María NO VE la solicitud de Juan
+   • Admin NO VE NADA (excepto si tiene otra política)
+   • Chofer NO VE solicitud hasta que se notifique
+
+
+NOTIFICACIONES (End-to-End)
+═══════════════════════════════════════════════════════════════════════════════
+
+   1. EVENTO EN BD
+      ↓
+      INSERT INTO solicitudes_viaje WHERE pasajero_id = X
+      ↓
+      TRIGGER ejecuta función
+   
+   2. EDGE FUNCTION (Supabase) [Futuro - Arquitectura lista]
+      ↓
+      Detecta nuevo evento
+      ↓
+      Busca choferes activos en región
+      ↓
+      Por cada chofer: Envía a Firebase
+   
+   3. FIREBASE CLOUD MESSAGING
+      ↓
+      Envía push al dispositivo
+      ↓
+      ¿Dispositivo conectado? SÍ → Notificación inmediata
+                              NO  → Cola de reintentos
+   
+   4. APP RECIBE
+      ↓
+      serviceWorker captura evento
+      ↓
+      notificationService.guardarNotificacion()
+      ↓
+      Guarda en historial_notificaciones
+      ↓
+      Actualiza useNotificacionStore
+      ↓
+      UI muestra bell icon con contador
+   
+   5. USUARIO TOCA NOTIFICACIÓN
+      ↓
+      App abre viaje correspondiente
+      ↓
+      Ve datos en tiempo real
+
+
+ESTRUCTURA DE CARPETAS (ÁRBOL COMPLETO)
+═══════════════════════════════════════════════════════════════════════════════
+
+nemi-app/
+│
+├── 📂 src/
+│   ├── 📂 config/
+│   │   ├── supabase.ts              ← Cliente Supabase + tipos
+│   │   └── firebase.ts              ← Firebase Cloud Messaging
+│   │
+│   ├── 📂 services/
+│   │   ├── auth.ts                  ← Login, registro, perfil
+│   │   ├── viaje.ts                 ← Solicitudes y viajes
+│   │   ├── chofer.ts                ← Turnos, vehículos
+│   │   ├── comercio.ts              ← Pedidos
+│   │   ├── repartidor.ts            ← Entregas
+│   │   ├── soporte.ts               ← Incidencias, SOS
+│   │   ├── sync.ts                  ← Sincronización offline
+│   │   ├── 📂 notifications/
+│   │   │   └── notification.ts      ← FCM + historial
+│   │   └── 📂 offline/
+│   │       └── database.ts          ← IndexedDB
+│   │
+│   ├── 📂 components/
+│   │   ├── 📂 auth/
+│   │   │   └── RegistroForm.tsx
+│   │   ├── 📂 pasajero/
+│   │   │   ├── SolicitarViaje.tsx   ✅ Listo
+│   │   │   ├── DashboardPasajero.tsx   ← Por hacer
+│   │   │   ├── MisViajes.tsx           ← Por hacer
+│   │   │   ├── VijajeDetalle.tsx       ← Por hacer
+│   │   │   └── ...
+│   │   ├── 📂 chofer/
+│   │   │   ├── DashboardChofer.tsx     ← Por hacer
+│   │   │   ├── TurnoChofer.tsx         ← Por hacer
+│   │   │   ├── SolicitudesDisponibles.tsx ← Por hacer
+│   │   │   └── ...
+│   │   ├── 📂 comercio/
+│   │   │   ├── DashboardComercio.tsx   ← Por hacer
+│   │   │   ├── PedidosRecibidos.tsx    ← Por hacer
+│   │   │   └── ...
+│   │   ├── 📂 repartidor/
+│   │   │   ├── DashboardRepartidor.tsx ← Por hacer
+│   │   │   ├── EntregaEnProgreso.tsx   ← Por hacer
+│   │   │   └── ...
+│   │   ├── 📂 soporte/
+│   │   │   ├── PanelSoporte.tsx        ← Por hacer
+│   │   │   ├── ListaIncidencias.tsx    ← Por hacer
+│   │   │   └── ...
+│   │   └── 📂 common/
+│   │       ├── MapPinSelector.tsx   ✅ Listo
+│   │       ├── CentroNotificaciones.tsx ✅ Listo
+│   │       ├── NavBar.tsx           ← Por hacer
+│   │       ├── Loading.tsx          ← Por hacer
+│   │       └── ErrorBoundary.tsx    ← Por hacer
+│   │
+│   ├── 📂 stores/
+│   │   └── index.ts                 ← 4 Zustand stores
+│   │
+│   ├── 📂 hooks/
+│   │   └── index.ts                 ← 5 hooks personalizados
+│   │
+│   ├── 📂 types/
+│   │   └── database.ts              ← Interfaces TypeScript
+│   │
+│   ├── App.tsx                      ← Router principal
+│   └── main.tsx                     ← Entry point
+│
+├── 📂 public/
+│   └── manifest.json                ← PWA manifest
+│
+├── 📂 node_modules/                 ← Dependencias instaladas
+│
+├── DATABASE_SCHEMA.sql              ← 24 tablas + RLS + triggers
+├── INICIO_RAPIDO.md                 ← 10 minutos setup
+├── CONFIGURACION_COMPLETA.md        ← Guía paso a paso
+├── SUMARIO_FINAL.md                 ← Resumen completo
+├── INDICE_COMPLETO.md               ← Mapeo de archivos
+├── MAPA_RAPIDO.md                   ← Referencia rápida
+├── COMPONENTES_POR_HACER.md         ← Próximos pasos
+├── STATUS.md                        ← Checklist
+├── ENTREGA.md                       ← Qué recibiste
+├── README.md                        ← Overview
+├── TYPESCRIPT_ERRORS_INFO.md        ← Info tipos
+│
+├── package.json                     ← npm dependencies
+├── tsconfig.json                    ← TypeScript config
+├── tailwind.config.js               ← Tailwind CSS
+├── postcss.config.js                ← PostCSS config
+├── .env.example                     ← Variables template
+└── .env.local                       ← Variables (rellena tú)
+
+
+CÓMO FUNCIONA LA SINCRONIZACIÓN OFFLINE
+═══════════════════════════════════════════════════════════════════════════════
+
+   App abierta, usuario sin conexión
+   │
+   ├─→ Usa IndexedDB (completamente normal, sin diferencia)
+   │   ├─→ Lee caché local
+   │   ├─→ Guarda datos locales
+   │   └─→ Funciona todo igual
+   │
+   ├─→ syncManager está escuchando online/offline eventos
+   │
+   │
+   VUELVE LA CONEXIÓN
+   │
+   ├─→ syncManager detecta "online"
+   │   │
+   │   └─→ Revisa cola_sincronizacion
+   │       │
+   │       ├─→ Por cada operación pendiente:
+   │       │   │
+   │       │   ├─→ Intenta enviar a Supabase
+   │       │   │   │
+   │       │   │   ├─→ ✅ Si ok → Marca como sincronizado
+   │       │   │   │               Elimina de cola
+   │       │   │   │
+   │       │   │   ├─→ ❌ Si error → Reintenta en 10 segundos
+   │       │   │                      (hasta 5 veces)
+   │       │   │
+   │       │   └─→ Si después de 5 reintentos falla:
+   │       │       Muestra error al usuario
+   │       │       Espera acciones del usuario
+   │       │
+   │       └─→ Cuando todo está sincronizado:
+   │           Actualiza UI
+   │           Marca viajes como confirmados
+   │           Muestra check verde
+
+
+FLUJO MULTIZONA (Ejemplo: Jonacatepec → Nueva Ciudad)
+═══════════════════════════════════════════════════════════════════════════════
+
+   HOY (Jonacatepec):
+   ┌────────────────────────┐
+   │ BD tabla configuracion_│
+   │ regional:              │
+   │                        │
+   │ región_id: jonacatepec │
+   │ tarifa_base: $15       │
+   │ tarifa_km: $6          │
+   │ tipos_vehiculo: [...]  │
+   │ metodos_pago: [...]    │
+   └────────────────────────┘
+   
+   INSERTAR NUEVA REGIÓN (Sin cambiar código):
+   ┌────────────────────────────────┐
+   │ INSERT INTO configuracion_      │
+   │ regional                        │
+   │ VALUES (                        │
+   │   región_id: 'tepoztlan',       │
+   │   tarifa_base: $12,             │
+   │   tarifa_km: $5,                │
+   │   tipos_vehiculo: [...],        │
+   │   metodos_pago: [...]           │
+   │ )                               │
+   └────────────────────────────────┘
+   
+   RESULTADO:
+   • App automáticamente usa nueva tarifa
+   • Mapas, vocabulario, todo igual
+   • 0 líneas de código cambiadas
+
+
+ESTADOS DEL VIAJE (State Machine)
+═══════════════════════════════════════════════════════════════════════════════
+
+   pendiente
+       │
+       ├─→ [Chofer acepta] → aceptada
+       │       │
+       │       └─→ [Sistema asigna] → asignado
+       │               │
+       │               └─→ [Chofer se mueve] → en_camino
+       │                       │
+       │                       └─→ [Chofer llega] → llegue
+       │                               │
+       │                               └─→ [Pasajero sube] → iniciado
+       │                                       │
+       │                                       └─→ [Termina viaje] → completado
+       │
+       └─→ [Pasajero cancela] → cancelado
+       
+       └─→ [Chofer rechaza] → vuelve a pendiente
+
+
+SEGURIDAD EN CAPAS
+═══════════════════════════════════════════════════════════════════════════════
+
+   CAPA 1: Autenticación
+   ├─→ Supabase Auth (email/password)
+   └─→ Token persistente en cliente
+   
+   CAPA 2: Autorización (RLS)
+   ├─→ Cada tabla verifica auth.uid()
+   ├─→ Usuario solo ve sus datos
+   └─→ No hay "escapatoria" SQL injection
+   
+   CAPA 3: Validación Frontend
+   ├─→ Tipos TypeScript
+   ├─→ Schemas de validación
+   └─→ Error handling visible
+   
+   CAPA 4: Validación Backend
+   ├─→ Supabase Triggers
+   ├─→ Checks en columnas
+   └─→ Funciones PostgreSQL idempotentes
+   
+   CAPA 5: Auditoría
+   ├─→ Tabla auditoria registra cambios
+   ├─→ Quién, cuándo, qué, antes, después
+   └─→ Triggers automáticos
+
+
+NOTIFICACIONES (Canales)
+═══════════════════════════════════════════════════════════════════════════════
+
+   CRÍTICAS (Nunca silenciar):
+   • nueva_solicitud (chofer)
+   • pasajero_cancelo (chofer)
+   • incidencia_urgente (soporte)
+   
+   IMPORTANTES (Silenciable):
+   • chofer_asignado (pasajero)
+   • en_camino (pasajero)
+   • nuevo_pedido (comercio)
+   • nueva_asignacion (repartidor)
+   
+   INFORMATIVOS (Silenciables):
+   • viaje_completado (pasajero)
+   • pedido_listo (comercio)
+   • etc.
+
+
+PERFORMANCE (Optimizaciones)
+═══════════════════════════════════════════════════════════════════════════════
+
+   ÍNDICES EN BD:
+   • estado (viajes, pedidos, turnos)
+   • región_id (en casi toda tabla)
+   • usuario_id / pasajero_id / chofer_id
+   
+   LAZY LOADING:
+   • Mapas solo cuando se necesitan
+   • Históricos cargan en pagination
+   
+   CACHÉ:
+   • Perfiles guardados en IndexedDB
+   • Configuración regional en memoria
+   
+   COMPRESIÓN:
+   • Fotos comprimidas antes de subir
+   • Mapas offline por zona solamente
+
+
+ESTADOS DE CONEXIÓN (Usuario ve esto)
+═══════════════════════════════════════════════════════════════════════════════
+
+   Online (verde)
+   ├─→ "Conectado"
+   ├─→ Sincronización rápida
+   └─→ Funciones completas
+   
+   Enviando (amarillo)
+   ├─→ "Enviando cambios..."
+   ├─→ Esperando confirmación
+   └─→ Acciones limitadas
+   
+   Offline (gris)
+   ├─→ "Sin conexión"
+   ├─→ Funciona localmente
+   └─→ Sincronizará cuando conecte
+   
+   Error (rojo)
+   ├─→ "Error de sincronización"
+   ├─→ Reintentar manualmente
+   └─→ Contactar soporte si persiste
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+CONCLUSIÓN:
+
+La arquitectura de NEMI es:
+
+✓ MODULAR     - Cada capa tiene responsabilidad clara
+✓ SEGURA      - RLS en cada tabla, auth.uid() obligatorio
+✓ OFFLINE-READY - Funciona sin conexión desde el inicio
+✓ ESCALABLE   - Multi-zona sin cambiar código
+✓ AUDITABLE   - Cada acción registrada
+✓ PERFORMANTE - Índices, caché, sincronización inteligente
+
+═══════════════════════════════════════════════════════════════════════════════
