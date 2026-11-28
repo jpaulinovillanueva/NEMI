@@ -26,7 +26,10 @@
     "supabase:status": "npx supabase status",
     "supabase:push": "npx supabase db push",
     "supabase:seed": "npx supabase db seed",
-    "supabase:logs": "npx supabase functions list"
+    "supabase:logs": "npx supabase functions list",
+    "test:auth:seed": "npx -y tsx scripts/seed-test-auth-users.mts",
+    "test:auth:verify": "npx -y tsx scripts/verify-test-auth-users.mts",
+    "test:setup:local": "npx supabase status || npx supabase start && npx supabase db reset && npm run test:auth:seed && npm run test:auth:verify"
   },
   "dependencies": {
     "@supabase/auth-helpers-react": "^0.15.0",
