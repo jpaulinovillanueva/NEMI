@@ -1,81 +1,331 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../hooks';
+import { supabase } from '../../config/supabase';
 import { viajeService } from '../../services/viaje';
 import { useViajeStore, useAuthStore } from '../../stores';
+import type { SolicitudViaje, Viaje, Zona } from '../../types/database';
 import MapPinSelector from '../common/MapPinSelector';
+
+const initialPoint = { lat: 18.7881, lng: -98.9032, referencia: '' };
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+}
 
 export const SolicitarViaje: React.FC = () => {
   const { usuario } = useAuth();
   const regionId = useAuthStore(state => state.regionId);
   const setViajeActivo = useViajeStore(state => state.setViajeActivo);
-
-  const [origen, setOrigen] = useState({ lat: 0, lng: 0, referencia: '' });
-  const [destino, setDestino] = useState({ lat: 0, lng: 0, referencia: '' });
+  const [zonas, setZonas] = useState<Zona[]>([]);
+  const [maxPasajeros, setMaxPasajeros] = useState<number | null>(null);
+  const [zonaOrigenId, setZonaOrigenId] = useState('');
+  const [zonaDestinoId, setZonaDestinoId] = useState('');
+  const [origen, setOrigen] = useState(initialPoint);
+  const [destino, setDestino] = useState({ ...initialPoint, lat: 18.7891, lng: -98.9042 });
+  const [plazasOcupadas, setPlazasOcupadas] = useState(1);
+  const [bebesSinPlaza, setBebesSinPlaza] = useState(0);
+  const [nombreZonaPropuesta, setNombreZonaPropuesta] = useState('');
+  const [solicitud, setSolicitud] = useState<SolicitudViaje | null>(null);
+  const [viajeConfirmado, setViajeConfirmado] = useState<Viaje | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mensaje, setMensaje] = useState<string | null>(null);
+
+  const cargarCatalogo = useCallback(async () => {
+    if (!regionId) return;
+    try {
+      const [{ data: config, error: configError }, zonasRegion] = await Promise.all([
+        supabase
+          .from('configuracion_regional')
+          .select('max_pasajeros_cobrables')
+          .eq('region_id', regionId)
+          .single(),
+        viajeService.obtenerZonas(regionId),
+      ]);
+      if (configError) throw configError;
+      if (!config?.max_pasajeros_cobrables) {
+        throw new Error('La región no tiene un límite de plazas configurado');
+      }
+      setMaxPasajeros(config.max_pasajeros_cobrables);
+      setZonas(zonasRegion);
+      setZonaOrigenId(current => current || zonasRegion[0]?.id || '');
+      setZonaDestinoId(current => current || zonasRegion[1]?.id || zonasRegion[0]?.id || '');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    }
+  }, [regionId]);
+
+  useEffect(() => {
+    void cargarCatalogo();
+  }, [cargarCatalogo]);
+
+  useEffect(() => {
+    if (!solicitud || solicitud.estado !== 'pendiente' || !navigator.onLine) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const latest = await viajeService.obtenerSolicitud(solicitud.id);
+        if (active && latest) setSolicitud(latest);
+      } catch (caught) {
+        if (active) setError(getErrorMessage(caught));
+      }
+    };
+    const intervalId = window.setInterval(() => void refresh(), 5000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [solicitud]);
 
   const handleSolicitar = async () => {
     if (!usuario || !regionId) {
-      setError('Debes iniciar sesión primero');
+      setError('Debes iniciar sesión y tener una región asignada');
       return;
     }
-
-    if (!origen.referencia || !destino.referencia) {
+    if (!zonaOrigenId || !zonaDestinoId) {
+      setError('Selecciona las zonas de origen y destino');
+      return;
+    }
+    if (!origen.referencia.trim() || !destino.referencia.trim()) {
       setError('Las referencias locales son obligatorias');
+      return;
+    }
+    if (!maxPasajeros || !Number.isInteger(plazasOcupadas) || plazasOcupadas < 1 || plazasOcupadas > maxPasajeros) {
+      setError(`Las plazas ocupadas deben ser un número entre 1 y ${maxPasajeros ?? 'el límite regional'}`);
+      return;
+    }
+    if (!Number.isInteger(bebesSinPlaza) || bebesSinPlaza < 0) {
+      setError('El número de bebés sin plaza debe ser cero o mayor');
       return;
     }
 
     setCargando(true);
     setError(null);
+    setMensaje(null);
 
     try {
-      const solicitud = await viajeService.crearSolicitud(usuario.id, origen, destino, regionId);
-      setViajeActivo(solicitud);
-      setError(null);
-    } catch (err: any) {
-      setError(err.message || 'Error al crear solicitud');
+      const created = await viajeService.crearSolicitud({
+        regionId,
+        zonaOrigenId,
+        zonaDestinoId,
+        origen,
+        destino,
+        plazasOcupadas,
+        bebesSinPlaza,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      setSolicitud(created);
+      setViajeConfirmado(null);
+      setViajeActivo(created);
+      setMensaje('Solicitud creada. No hay un precio final hasta que confirmes una oferta del chofer.');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
     } finally {
       setCargando(false);
     }
   };
 
+  const handleConfirmarOferta = async () => {
+    if (!solicitud) return;
+    setCargando(true);
+    setError(null);
+    try {
+      const trip = await viajeService.confirmarOferta(solicitud.id);
+      setViajeConfirmado(trip);
+      setViajeActivo(trip);
+      setSolicitud(current => current ? { ...current, estado: 'aceptada' } : current);
+      setMensaje('Oferta confirmada. El precio acordado quedó guardado en el viaje.');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const handleRechazarOferta = async () => {
+    if (!solicitud) return;
+    setCargando(true);
+    setError(null);
+    try {
+      await viajeService.rechazarOferta(solicitud.id);
+      setSolicitud(current => current ? { ...current, estado: 'rechazada' } : current);
+      setMensaje('Oferta rechazada. Puedes crear una nueva solicitud cuando estés listo.');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const handleProponerZona = async () => {
+    if (!regionId || nombreZonaPropuesta.trim().length < 2) {
+      setError('Escribe un nombre de zona de al menos dos caracteres');
+      return;
+    }
+    setCargando(true);
+    setError(null);
+    try {
+      const matches = await viajeService.buscarCoincidenciasZona(regionId, nombreZonaPropuesta);
+      if (matches.length) {
+        setMensaje(`Ya existe una zona coincidente: ${matches.map(match => match.nombre).join(', ')}`);
+        return;
+      }
+      await viajeService.crearPropuestaZona(regionId, nombreZonaPropuesta);
+      setNombreZonaPropuesta('');
+      setMensaje('Propuesta enviada para revisión de soporte regional.');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const zonaNombre = (id: string | null) => zonas.find(zona => zona.id === id)?.nombre ?? 'Sin zona';
+  const puedeSolicitar = !solicitud || solicitud.estado === 'rechazada' || solicitud.estado === 'cancelada';
+
   return (
     <div className="p-4 space-y-6 pb-24">
       <div>
-        <h2 className="text-2xl font-bold text-green-900 mb-4">Solicitar Viaje</h2>
+        <h2 className="text-2xl font-bold text-green-900 mb-2">Solicitar viaje</h2>
+        <p className="text-sm text-gray-600">
+          El precio lo propone el chofer por plaza y solo se fija cuando confirmas su oferta. Los bebés sin plaza no se cobran.
+        </p>
       </div>
+
+      {zonas.length > 0 && (
+        <section className="grid gap-4 rounded-lg bg-white p-4 shadow-sm sm:grid-cols-2">
+          <label className="text-sm font-medium text-gray-700">
+            Zona de origen
+            <select
+              value={zonaOrigenId}
+              onChange={event => setZonaOrigenId(event.target.value)}
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={!puedeSolicitar}
+            >
+              {zonas.map(zona => <option key={zona.id} value={zona.id}>{zona.nombre}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium text-gray-700">
+            Zona de destino
+            <select
+              value={zonaDestinoId}
+              onChange={event => setZonaDestinoId(event.target.value)}
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={!puedeSolicitar}
+            >
+              <option value="">Sin zona específica</option>
+              {zonas.map(zona => <option key={zona.id} value={zona.id}>{zona.nombre}</option>)}
+            </select>
+          </label>
+        </section>
+      )}
 
       <MapPinSelector
         titulo="Punto de partida"
-        lat={18.7881}
-        lng={-98.9032}
+        lat={origen.lat}
+        lng={origen.lng}
         referencia={origen.referencia}
-        onReferenciaChange={(ref) => setOrigen(prev => ({ ...prev, referencia: ref }))}
-        onUbicacionSeleccionada={(lat, lng) => setOrigen(prev => ({ ...prev, lat, lng }))}
+        onReferenciaChange={referencia => setOrigen(current => ({ ...current, referencia }))}
+        onUbicacionSeleccionada={(lat, lng) => setOrigen(current => ({ ...current, lat, lng }))}
       />
 
       <MapPinSelector
         titulo="Destino"
-        lat={18.7881}
-        lng={-98.9032}
+        lat={destino.lat}
+        lng={destino.lng}
         referencia={destino.referencia}
-        onReferenciaChange={(ref) => setDestino(prev => ({ ...prev, referencia: ref }))}
-        onUbicacionSeleccionada={(lat, lng) => setDestino(prev => ({ ...prev, lat, lng }))}
+        onReferenciaChange={referencia => setDestino(current => ({ ...current, referencia }))}
+        onUbicacionSeleccionada={(lat, lng) => setDestino(current => ({ ...current, lat, lng }))}
       />
 
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-red-700">
-          {error}
-        </div>
+      <section className="grid gap-4 rounded-lg bg-white p-4 shadow-sm sm:grid-cols-2">
+        <label className="text-sm font-medium text-gray-700">
+          Plazas ocupadas (máximo regional: {maxPasajeros ?? 'cargando'})
+          <input
+            type="number"
+            min={1}
+            max={maxPasajeros ?? undefined}
+            step={1}
+            value={plazasOcupadas}
+            onChange={event => setPlazasOcupadas(Number(event.target.value))}
+            className="mt-1 w-full rounded border border-gray-300 p-2"
+            disabled={!puedeSolicitar}
+          />
+        </label>
+        <label className="text-sm font-medium text-gray-700">
+          Bebés sin plaza (no se cobran)
+          <input
+            type="number"
+            min={0}
+            step={1}
+            value={bebesSinPlaza}
+            onChange={event => setBebesSinPlaza(Number(event.target.value))}
+            className="mt-1 w-full rounded border border-gray-300 p-2"
+            disabled={!puedeSolicitar}
+          />
+        </label>
+      </section>
+
+      {zonas.length === 0 && (
+        <section className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+          <p className="mb-3 text-sm text-amber-900">No hay zonas disponibles en tu región. Puedes proponer una para revisión.</p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              value={nombreZonaPropuesta}
+              onChange={event => setNombreZonaPropuesta(event.target.value)}
+              placeholder="Nombre de la zona"
+              className="min-w-0 flex-1 rounded border border-amber-400 p-2"
+            />
+            <button type="button" onClick={() => void handleProponerZona()} disabled={cargando} className="rounded bg-amber-800 px-4 py-2 font-semibold text-white disabled:opacity-50">
+              Proponer zona
+            </button>
+          </div>
+        </section>
       )}
 
-      <button
-        onClick={handleSolicitar}
-        disabled={cargando}
-        className="w-full bg-green-600 text-white py-3 rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50"
-      >
-        {cargando ? 'Solicitando viaje...' : 'Solicitar Viaje'}
-      </button>
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error}</div>}
+      {mensaje && <p role="status" className="rounded-lg bg-green-50 p-4 text-green-800">{mensaje}</p>}
+
+      {solicitud && (
+        <section className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-blue-950">
+          <h3 className="font-bold">Estado: {solicitud.estado}</h3>
+          <p>{zonaNombre(solicitud.zona_origen_id)} → {zonaNombre(solicitud.zona_destino_id)}</p>
+          <p>{solicitud.plazas_ocupadas ?? 0} plazas ocupadas; {solicitud.bebes_sin_plaza} bebés sin plaza</p>
+          {solicitud.estado === 'ofertada' && solicitud.precio_por_pasajero_propuesto !== null && (
+            <div className="space-y-2 border-t border-blue-200 pt-3">
+              <p>Oferta del chofer: ${Number(solicitud.precio_por_pasajero_propuesto).toFixed(2)} por plaza</p>
+              <p className="font-bold">
+                Total acordado si confirmas: ${Number(solicitud.tarifa_estimada ?? 0).toFixed(2)} MXN
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button type="button" onClick={() => void handleConfirmarOferta()} disabled={cargando} className="rounded bg-green-800 px-4 py-2 font-semibold text-white disabled:opacity-50">
+                  Confirmar oferta
+                </button>
+                <button type="button" onClick={() => void handleRechazarOferta()} disabled={cargando} className="rounded border border-blue-900 px-4 py-2 font-semibold text-blue-900 disabled:opacity-50">
+                  Rechazar oferta
+                </button>
+              </div>
+            </div>
+          )}
+          {viajeConfirmado && (
+            <p className="font-semibold">
+              Precio guardado: ${Number(viajeConfirmado.total_acordado ?? viajeConfirmado.tarifa_total).toFixed(2)} MXN
+              ({Number(viajeConfirmado.plazas_ocupadas ?? 0)} plazas).
+            </p>
+          )}
+        </section>
+      )}
+
+      {puedeSolicitar && (
+        <button
+          type="button"
+          onClick={() => void handleSolicitar()}
+          disabled={cargando || !usuario || !regionId || !maxPasajeros || zonas.length === 0}
+          className="w-full rounded-lg bg-green-700 py-3 font-semibold text-white hover:bg-green-800 disabled:opacity-50"
+        >
+          {cargando ? 'Procesando...' : solicitud ? 'Solicitar otro viaje' : 'Solicitar viaje'}
+        </button>
+      )}
     </div>
   );
 };

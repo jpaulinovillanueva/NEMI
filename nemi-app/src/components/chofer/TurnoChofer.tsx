@@ -10,22 +10,20 @@ interface VehiculoSeleccionado {
   id: string;
   placa: string;
   tipo: string;
-  modelo: string;
-  color: string;
-  capacidad_personas: number;
+  chasis: string;
 }
 
 interface TurnoActivo {
   id: string;
   estado: string;
-  fecha_inicio: string;
-  ubicacion_lat?: number;
-  ubicacion_lon?: number;
+  inicio: string;
 }
 
 export const TurnoChofer: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
+  const usuarioId = usuario?.id;
+  const [choferId, setChoferId] = useState<string | null>(null);
   const [vehiculo, setVehiculo] = useState<VehiculoSeleccionado | null>(null);
   const [turnoActivo, setTurnoActivo] = useState<TurnoActivo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,44 +43,52 @@ export const TurnoChofer: React.FC = () => {
         return;
       }
 
-      const { data: vehiculoData } = await supabase
+      if (!usuarioId) throw new Error('Se requiere una sesión de chofer.');
+      const { data: chofer, error: driverError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuarioId)
+        .single();
+      if (driverError) throw driverError;
+      setChoferId(chofer.id);
+
+      const { data: vehiculoData, error: vehicleError } = await supabase
         .from('vehiculos')
-        .select('*')
+        .select('id, placa, tipo, chasis')
         .eq('id', vehiculoId)
         .single();
+      if (vehicleError) throw vehicleError;
 
       if (vehiculoData) {
         setVehiculo(vehiculoData);
       }
 
       // Verificar turno activo
-      const { data: turno } = await supabase
+      const { data: turno, error: turnError } = await supabase
         .from('turnos_chofer')
         .select('*')
-        .eq('usuario_id', usuario?.id)
+        .eq('chofer_id', chofer.id)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
+      if (turnError) throw turnError;
 
       setTurnoActivo(turno || null);
     } catch (err) {
       console.error('Error cargando datos:', err);
-      // No mostrar error si es "no rows", es normal
-      if (!(err instanceof Error && err.message.includes('no rows'))) {
-        setError('Error cargando datos');
-      }
+      setError(err instanceof Error ? err.message : 'Error cargando datos');
     } finally {
       setLoading(false);
     }
-  }, [usuario, navigate]);
+  }, [usuarioId, navigate]);
 
   const [ahora] = useState(() => new Date().getTime());
 
   useEffect(() => {
-    if (!usuario) return;
+    if (!usuarioId) return;
     cargarDatos();
     const interval = setInterval(cargarDatos, 10000); // Recargar cada 10s
     return () => clearInterval(interval);
-  }, [usuario, cargarDatos]);
+  }, [usuarioId, cargarDatos]);
 
   const handleInitiarTurno = async () => {
     if (!usuario || !vehiculo) return;
@@ -90,65 +96,33 @@ export const TurnoChofer: React.FC = () => {
     setIniciando(true);
 
     try {
-      // Verificar geolocalización
-      if (!navigator.geolocation) {
-        throw new Error('Tu navegador no soporta geolocalización');
-      }
-
-      // Obtener ubicación actual
-      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject);
-      });
-
-      const { latitude, longitude } = position.coords;
+      if (!choferId) throw new Error('No se pudo cargar el perfil de chofer.');
 
       // Verificar que no haya otro turno activo
       const { data: turnoExistente } = await supabase
         .from('turnos_chofer')
         .select('id')
-        .eq('usuario_id', usuario.id)
+        .eq('chofer_id', choferId)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
 
       if (turnoExistente) {
         throw new Error('Ya tienes un turno activo');
       }
 
       // Crear turno atómico
-      const timestamp = new Date().getTime();
       const { data: turnoCreado, error: turnoError } = await supabase
         .from('turnos_chofer')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            vehiculo_id: vehiculo.id,
-            estado: 'activo',
-            fecha_inicio: new Date().toISOString(),
-            ubicacion_lat: latitude,
-            ubicacion_lon: longitude,
-            idempotency_key: `turno-${usuario.id}-${timestamp}`,
-          },
-        ])
+        .insert({
+          chofer_id: choferId,
+          vehiculo_id: vehiculo.id,
+          estado: 'activo',
+          inicio: new Date().toISOString(),
+        })
         .select()
         .single();
 
       if (turnoError) throw turnoError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            tipo_evento: 'turno_iniciado',
-            detalles: {
-              turno_id: turnoCreado.id,
-              vehiculo_id: vehiculo.id,
-              ubicacion: { lat: latitude, lon: longitude },
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
 
       setTurnoActivo(turnoCreado);
       navigate('/chofer/dashboard');
@@ -173,7 +147,7 @@ export const TurnoChofer: React.FC = () => {
 
   // Si ya hay turno activo, mostrar estado
   if (turnoActivo) {
-    const fechaInicio = new Date(turnoActivo.fecha_inicio);
+    const fechaInicio = new Date(turnoActivo.inicio);
     const duracion = Math.floor((ahora - fechaInicio.getTime()) / 60000);
 
     return (
@@ -195,9 +169,6 @@ export const TurnoChofer: React.FC = () => {
               <p><strong>Vehículo:</strong> {vehiculo?.placa} ({vehiculo?.tipo})</p>
               <p><strong>Desde:</strong> {fechaInicio.toLocaleTimeString()}</p>
               <p><strong>Duración:</strong> {duracion} minutos</p>
-              {turnoActivo.ubicacion_lat && (
-                <p><strong>Ubicación:</strong> {turnoActivo.ubicacion_lat.toFixed(4)}, {turnoActivo.ubicacion_lon?.toFixed(4)}</p>
-              )}
             </div>
           </div>
 
@@ -254,9 +225,7 @@ export const TurnoChofer: React.FC = () => {
           <div className="bg-gray-50 rounded-lg p-4 space-y-2">
             <p><strong>Placa:</strong> {vehiculo?.placa}</p>
             <p><strong>Tipo:</strong> {vehiculo?.tipo}</p>
-            <p><strong>Modelo:</strong> {vehiculo?.modelo}</p>
-            <p><strong>Color:</strong> {vehiculo?.color}</p>
-            <p><strong>Capacidad:</strong> {vehiculo?.capacidad_personas} personas</p>
+            <p><strong>Chasis:</strong> {vehiculo?.chasis}</p>
           </div>
         </div>
 
@@ -267,7 +236,6 @@ export const TurnoChofer: React.FC = () => {
             <li>✅ Vehículo en buen estado</li>
             <li>✅ Documentos al día</li>
             <li>✅ Conexión a Internet</li>
-            <li>✅ Localización activada</li>
             <li>✅ Batería suficiente</li>
           </ul>
         </div>
@@ -295,7 +263,7 @@ export const TurnoChofer: React.FC = () => {
       <ConfirmModal
         mostrar={showConfirm}
         titulo="Iniciar Turno"
-        mensaje={`¿Iniciar turno con el vehículo ${vehiculo?.placa}? Tu ubicación será compartida mientras esté activo.`}
+        mensaje={`¿Iniciar turno con el vehículo ${vehiculo?.placa}?`}
         onConfirmar={handleInitiarTurno}
         onCancelar={() => setShowConfirm(false)}
       />

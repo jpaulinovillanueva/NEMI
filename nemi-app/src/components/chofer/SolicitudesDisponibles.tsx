@@ -1,150 +1,105 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
+import { viajeService } from '../../services/viaje';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState } from '../common/States';
-import type { Solicitud } from '../../types/database';
+import type { SolicitudViaje } from '../../types/database';
 
-// Simulación de sonido urgente
-const reproducirSonidoUrgente = () => {
-  // En producción, usar Web Audio API o archivo de audio
-  const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-  const oscillator = audioContext.createOscillator();
-  const gainNode = audioContext.createGain();
-  
-  oscillator.connect(gainNode);
-  gainNode.connect(audioContext.destination);
-  
-  oscillator.frequency.value = 800;
-  oscillator.type = 'sine';
-  
-  gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
-  gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5);
-  
-  oscillator.start(audioContext.currentTime);
-  oscillator.stop(audioContext.currentTime + 0.5);
-};
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+}
 
 export const SolicitudesDisponibles: React.FC = () => {
-  const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
-  const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
+  const [solicitudes, setSolicitudes] = useState<SolicitudViaje[]>([]);
+  const [precios, setPrecios] = useState<Record<string, string>>({});
+  const [guardarComoHabitual, setGuardarComoHabitual] = useState<Record<string, boolean>>({});
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [aceptandoId, setAceptandoId] = useState<string | null>(null);
+  const [mensaje, setMensaje] = useState<string | null>(null);
+  const [ofertandoId, setOfertandoId] = useState<string | null>(null);
+  const [online, setOnline] = useState(() => navigator.onLine);
 
   const cargarSolicitudes = useCallback(async () => {
     if (!perfil || !usuario) return;
-    
+    if (!navigator.onLine) {
+      setError('Sin conexión: las ofertas requieren conexión en tiempo real.');
+      setCargando(false);
+      return;
+    }
+
     try {
       setError(null);
-
-      // Obtener solicitudes pendientes (no más de 1 minuto)
-      const ahora = new Date();
-      const hace1Minuto = new Date(ahora.getTime() - 60000);
-
-      const { data, error: err } = await supabase
-        .from('solicitudes_viaje')
-        .select('*')
-        .eq('estado', 'pendiente')
-        .gte('creado_en', hace1Minuto.toISOString())
-        .order('creado_en', { ascending: false })
-        .limit(20);
-
-      if (err) throw err;
-      setSolicitudes(data || []);
-      
-      if (data && data.length > 0) {
-        reproducirSonidoUrgente();
-      }
-    } catch (err) {
-      console.error('Error cargando solicitudes:', err);
-      setError('Error al cargar solicitudes');
+      const disponibles = await viajeService.obtenerSolicitudesPendientes(perfil.region_id);
+      setSolicitudes(disponibles);
+    } catch (caught) {
+      console.error('Error cargando solicitudes:', caught);
+      setError(getErrorMessage(caught));
     } finally {
       setCargando(false);
     }
   }, [perfil, usuario]);
 
   useEffect(() => {
-    cargarSolicitudes();
-    // Recargar cada 5 segundos
-    const intervalo = setInterval(cargarSolicitudes, 5000);
-    return () => clearInterval(intervalo);
-  }, [perfil, usuario, cargarSolicitudes]);
+    const updateOnline = () => setOnline(navigator.onLine);
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+    void cargarSolicitudes();
+    const intervalId = window.setInterval(() => void cargarSolicitudes(), 5000);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
+    };
+  }, [cargarSolicitudes]);
 
-  const handleAceptar = async (solicitudId: string) => {
-    if (!perfil || !usuario) return;
-    
+  const handleProponerPrecio = async (solicitudId: string) => {
+    if (!usuario || !online) {
+      setError('Se requiere sesión y conexión para proponer un precio.');
+      return;
+    }
+    const precio = Number(precios[solicitudId]);
+    if (!Number.isFinite(precio) || precio <= 0) {
+      setError('Ingresa un precio por plaza mayor que cero.');
+      return;
+    }
+
+    setOfertandoId(solicitudId);
+    setError(null);
+    setMensaje(null);
     try {
-      setAceptandoId(solicitudId);
+      const { data: chofer, error: driverError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario.id)
+        .single();
+      if (driverError) throw driverError;
 
-      // Obtener turno activo del chofer
-      const { data: turno, error: errTurno } = await supabase
+      const { data: turno, error: shiftError } = await supabase
         .from('turnos_chofer')
-        .select('id, vehiculo_id')
-        .eq('chofer_id', perfil.id)
-        .eq('activo', true)
-        .single();
+        .select('id')
+        .eq('chofer_id', chofer.id)
+        .eq('estado', 'activo')
+        .maybeSingle();
+      if (shiftError) throw shiftError;
+      if (!turno) throw new Error('No tienes un turno activo. Inicia turno antes de ofertar.');
 
-      if (errTurno || !turno) {
-        throw new Error('No tienes un turno activo. Por favor, inicia turno.');
-      }
-
-      // Obtener solicitud
-      const { data: solicitud, error: errSolicitud } = await supabase
-        .from('solicitudes_viaje')
-        .select('*')
-        .eq('id', solicitudId)
-        .single();
-
-      if (errSolicitud || !solicitud) {
-        throw new Error('Solicitud no encontrada');
-      }
-
-      // ATOMICIDAD: Cambiar estado de solicitud a "aceptada"
-      const { error: errActualizar } = await supabase
-        .from('solicitudes_viaje')
-        .update({ estado: 'aceptada' })
-        .eq('id', solicitudId)
-        .eq('estado', 'pendiente'); // Double-check para atomicidad
-
-      if (errActualizar) throw errActualizar;
-
-      // Crear viaje
-      const { data: viaje, error: errViaje } = await supabase
-        .from('viajes')
-        .insert({
-          solicitud_id: solicitudId,
-          pasajero_id: solicitud.pasajero_id,
-          chofer_id: perfil.id,
-          turno_chofer_id: turno.id,
-          origen_lat: solicitud.origen_lat,
-          origen_lng: solicitud.origen_lng,
-          origen_referencia: solicitud.origen_referencia,
-          destino_lat: solicitud.destino_lat,
-          destino_lng: solicitud.destino_lng,
-          destino_referencia: solicitud.destino_referencia,
-          distancia_km: solicitud.distancia_estimada,
-          tarifa_base: 15, // De configuración regional
-          tarifa_por_km: 6,
-          tarifa_total: solicitud.tarifa_estimada,
-          tarifa_chofer: solicitud.tarifa_estimada * 0.8, // 80% al chofer
-          tarifa_plataforma: solicitud.tarifa_estimada * 0.2, // 20% a Nemi
-          estado: 'asignado',
-        })
-        .select()
-        .single();
-
-      if (errViaje) throw errViaje;
-
-      navigate(`/chofer/viaje/${viaje.id}`);
-    } catch (err) {
-      console.error('Error aceptando solicitud:', err);
-      setError(err instanceof Error ? err.message : 'Error al aceptar solicitud');
-      setAceptandoId(null);
+      await viajeService.proponerPrecio(
+        solicitudId,
+        turno.id,
+        precio,
+        guardarComoHabitual[solicitudId] ?? false,
+      );
+      setSolicitudes(current => current.filter(solicitud => solicitud.id !== solicitudId));
+      setMensaje('Oferta enviada al pasajero. El viaje solo se crea cuando confirme.');
+    } catch (caught) {
+      console.error('Error proponiendo precio:', caught);
+      setError(getErrorMessage(caught));
+    } finally {
+      setOfertandoId(null);
     }
   };
 
@@ -153,43 +108,26 @@ export const SolicitudesDisponibles: React.FC = () => {
   return (
     <div className="min-h-screen bg-gray-50">
       <NavBar titulo="Solicitudes disponibles" mostrarRetorno={true} />
-
-      <div className="max-w-2xl mx-auto p-4 space-y-4">
-        {/* Info de actualización */}
-        <div className="bg-blue-50 border border-blue-300 p-3 rounded-lg text-sm text-blue-800">
-          <p>🔄 Se actualiza automáticamente cada 5 segundos</p>
-        </div>
-
-        {/* Error */}
-        {error && (
-          <div className="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-lg text-sm">
-            {error}
-          </div>
+      <div className="mx-auto max-w-2xl space-y-4 p-4">
+        <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+          La tarifa la propones por plaza. No se aplica comisión ni precio automático; el pasajero confirma antes de crear el viaje.
+        </p>
+        {error && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
+        {mensaje && <p role="status" className="rounded-lg bg-green-50 p-3 text-green-900">{mensaje}</p>}
+        {!online && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900">
+            Sin conexión: no puedes enviar ofertas.
+          </p>
         )}
 
-        {/* Lista de solicitudes */}
         {solicitudes.length === 0 ? (
-          <EmptyState 
-            titulo="Sin solicitudes"
-            mensaje="No hay solicitudes disponibles en este momento"
-          />
+          <EmptyState titulo="Sin solicitudes" mensaje="No hay solicitudes disponibles en tu región en este momento." />
         ) : (
           <div className="space-y-3">
             {solicitudes.map(solicitud => (
-              <div
-                key={solicitud.id}
-                className="bg-white p-4 rounded-lg shadow-md border-l-4 border-amber-500 hover:shadow-lg transition"
-              >
-                <div className="flex justify-between items-start mb-3">
-                  <h3 className="font-bold text-lg text-gray-800">
-                    📍 Nueva solicitud
-                  </h3>
-                  <span className="text-xs bg-amber-100 text-amber-800 px-2 py-1 rounded font-semibold">
-                    NUEVO
-                  </span>
-                </div>
-
-                <div className="space-y-2 mb-4">
+              <article key={solicitud.id} className="space-y-4 rounded-lg border-l-4 border-amber-500 bg-white p-4 shadow-md">
+                <h3 className="font-bold text-lg text-gray-800">Nueva solicitud</h3>
+                <div className="space-y-2">
                   <div>
                     <p className="text-sm text-gray-500">Origen</p>
                     <p className="font-semibold text-gray-800">{solicitud.origen_referencia}</p>
@@ -198,27 +136,49 @@ export const SolicitudesDisponibles: React.FC = () => {
                     <p className="text-sm text-gray-500">Destino</p>
                     <p className="font-semibold text-gray-800">{solicitud.destino_referencia}</p>
                   </div>
+                  <p className="text-sm text-gray-700">
+                    {solicitud.plazas_ocupadas ?? 0} plazas ocupadas · {solicitud.bebes_sin_plaza} bebés sin plaza
+                  </p>
+                  <p className="text-sm text-gray-700">
+                    Distancia estimada: {Number(solicitud.distancia_estimada).toFixed(1)} km
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 mb-4 pt-3 border-t border-gray-200">
-                  <div>
-                    <p className="text-sm text-gray-500">Distancia est.</p>
-                    <p className="font-bold text-green-900">{solicitud.distancia_estimada.toFixed(1)} km</p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-gray-500">Tarifa</p>
-                    <p className="font-bold text-green-900">${solicitud.tarifa_estimada.toFixed(2)}</p>
-                  </div>
+                <div className="space-y-3 border-t border-gray-200 pt-3">
+                  <label className="block text-sm font-medium text-gray-700">
+                    Tu precio por pasajero (MXN)
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={precios[solicitud.id] ?? ''}
+                      onChange={event => setPrecios(current => ({ ...current, [solicitud.id]: event.target.value }))}
+                      className="mt-1 w-full rounded border border-gray-300 p-2"
+                      disabled={!online || ofertandoId === solicitud.id}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-gray-700">
+                    <input
+                      type="checkbox"
+                      checked={guardarComoHabitual[solicitud.id] ?? false}
+                      onChange={event => setGuardarComoHabitual(current => ({
+                        ...current,
+                        [solicitud.id]: event.target.checked,
+                      }))}
+                      disabled={!online || ofertandoId === solicitud.id}
+                    />
+                    Guardar este precio como habitual para esta ruta y vehículo
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleProponerPrecio(solicitud.id)}
+                    disabled={!online || ofertandoId === solicitud.id}
+                    className="w-full rounded-lg bg-green-900 py-3 font-semibold text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {ofertandoId === solicitud.id ? 'Enviando oferta...' : 'Proponer precio por plaza'}
+                  </button>
                 </div>
-
-                <button
-                  onClick={() => handleAceptar(solicitud.id)}
-                  disabled={aceptandoId === solicitud.id}
-                  className="w-full bg-green-900 text-white py-3 rounded-lg font-bold text-lg hover:bg-green-800 transition disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {aceptandoId === solicitud.id ? '⏳ Aceptando...' : '✅ Aceptar'}
-                </button>
-              </div>
+              </article>
             ))}
           </div>
         )}

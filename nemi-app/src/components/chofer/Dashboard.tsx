@@ -5,7 +5,7 @@ import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { TurnoChofer, Viaje } from '../../types/database';
+import type { Solicitud, TurnoChofer, Viaje } from '../../types/database';
 
 export const ChoferDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -13,7 +13,7 @@ export const ChoferDashboard: React.FC = () => {
   const perfil = useAuthStore(state => state.perfil);
   const [turnoActivo, setTurnoActivo] = useState<TurnoChofer | null>(null);
   const [viajeActual, setViajeActual] = useState<Viaje | null>(null);
-  const [solicitudes, setSolicitudes] = useState<Viaje[]>([]);
+  const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,40 +23,51 @@ export const ChoferDashboard: React.FC = () => {
     try {
       setCargando(true);
 
-      // Obtener turno activo
-      const { data: turno } = await supabase
+      const { data: chofer, error: driverError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario.id)
+        .single();
+      if (driverError) throw driverError;
+
+      const { data: turno, error: turnError } = await supabase
         .from('turnos_chofer')
         .select('*')
-        .eq('chofer_id', perfil.id)
+        .eq('chofer_id', chofer.id)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
+      if (turnError) throw turnError;
 
       setTurnoActivo(turno || null);
 
       if (turno) {
         // Cargar viaje en progreso
-        const { data: viaje } = await supabase
+        const { data: viaje, error: rideError } = await supabase
           .from('viajes')
           .select('*')
-          .eq('chofer_id', perfil.id)
+          .eq('chofer_id', chofer.id)
           .in('estado', ['asignado', 'en_camino', 'llegue', 'iniciado'])
-          .single();
+          .maybeSingle();
+        if (rideError) throw rideError;
 
         setViajeActual(viaje || null);
 
         // Cargar solicitudes disponibles en la región
-        const { data: solicits } = await supabase
-          .from('viajes')
+        const { data: solicits, error: requestsError } = await supabase
+          .from('solicitudes_viaje')
           .select('*')
           .eq('estado', 'pendiente')
-          .eq('region_id', perfil.region_id)
           .limit(10);
+        if (requestsError) throw requestsError;
 
         setSolicitudes(solicits || []);
+      } else {
+        setViajeActual(null);
+        setSolicitudes([]);
       }
     } catch (err) {
       console.error('Error cargando datos:', err);
-      setError('Error al cargar datos');
+      setError(err instanceof Error ? err.message : 'Error al cargar datos');
     } finally {
       setCargando(false);
     }
@@ -67,25 +78,6 @@ export const ChoferDashboard: React.FC = () => {
     const intervalo = setInterval(cargarDatos, 10000); // Actualizar cada 10s
     return () => clearInterval(intervalo);
   }, [cargarDatos]);
-
-  const aceptarSolicitud = async (viajeId: string) => {
-    try {
-      const { error } = await supabase
-        .from('viajes')
-        .update({
-          chofer_id: perfil?.id,
-          turno_chofer_id: turnoActivo?.id,
-          estado: 'asignado',
-        })
-        .eq('id', viajeId);
-
-      if (error) throw error;
-      cargarDatos();
-    } catch (err) {
-      console.error('Error aceptando viaje:', err);
-      setError('No pudiste aceptar el viaje. Puede que otro chofer lo haya tomado.');
-    }
-  };
 
   if (cargando) return <Loading />;
 
@@ -110,7 +102,7 @@ export const ChoferDashboard: React.FC = () => {
           <div className="bg-yellow-100 border border-yellow-300 rounded-lg p-6">
             <h2 className="text-lg font-bold text-yellow-900 mb-4">⏸️ Sin turno activo</h2>
             <button
-              onClick={() => navigate('/chofer/turno/iniciar')}
+              onClick={() => navigate('/chofer/turno')}
               className="w-full bg-green-900 text-white py-2 rounded hover:bg-green-800 transition"
             >
               Iniciar turno
@@ -127,7 +119,14 @@ export const ChoferDashboard: React.FC = () => {
               <p className="text-sm"><strong>Origen:</strong> {viajeActual.origen_referencia}</p>
               <p className="text-sm"><strong>Destino:</strong> {viajeActual.destino_referencia}</p>
               <p className="text-sm"><strong>Estado:</strong> <span className="bg-blue-100 text-blue-800 px-2 py-1 rounded">{viajeActual.estado}</span></p>
-              <p className="text-lg font-bold text-green-900">${viajeActual.tarifa_total.toFixed(2)} (Tú: ${viajeActual.tarifa_chofer.toFixed(2)})</p>
+              {viajeActual.regla_precio_version === 'pasajero_v1' ? (
+                <p className="text-lg font-bold text-green-900">
+                  ${Number(viajeActual.total_acordado ?? viajeActual.tarifa_total).toFixed(2)} total
+                  · ${Number(viajeActual.precio_por_pasajero ?? 0).toFixed(2)} por plaza, sin comisión
+                </p>
+              ) : (
+                <p className="text-lg font-bold text-green-900">${viajeActual.tarifa_total.toFixed(2)}</p>
+              )}
             </div>
             <div className="flex gap-3 mt-4">
               <button
@@ -153,13 +152,13 @@ export const ChoferDashboard: React.FC = () => {
                       <p className="text-xs text-gray-500">↓</p>
                       <p className="font-semibold text-gray-800">{solicitud.destino_referencia}</p>
                     </div>
-                    <p className="text-lg font-bold text-green-900">${solicitud.tarifa_total.toFixed(2)}</p>
+                    <p className="text-sm text-gray-600">El pasajero espera una oferta por plaza</p>
                   </div>
                   <button
-                    onClick={() => aceptarSolicitud(solicitud.id)}
+                    onClick={() => navigate('/chofer/solicitudes-disponibles')}
                     className="w-full bg-green-900 text-white py-2 rounded hover:bg-green-800 transition font-semibold"
                   >
-                    ✓ Aceptar
+                    Proponer precio
                   </button>
                 </div>
               ))}

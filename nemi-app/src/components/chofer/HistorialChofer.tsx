@@ -9,20 +9,16 @@ interface Viaje {
   chofer_id: string;
   pasajero_id: string;
   estado: string;
-  origen: string;
-  destino: string;
+  origen_referencia: string;
+  destino_referencia: string;
   distancia_km: number;
   tarifa_base: number;
-  tarifa_distancia: number;
-  total: number;
-  fecha_solicitud: string;
-  fecha_inicio?: string;
-  fecha_fin?: string;
-  calificacion_chofer_por_pasajero?: number;
-  calificacion_pasajero_por_chofer?: number;
-  perfiles?: {
-    nombre: string;
-  };
+  tarifa_total: number;
+  creado_en: string;
+  inicio_viaje: string | null;
+  fin_viaje: string | null;
+  calificacion_chofer: number | null;
+  pasajeros?: { perfiles?: { nombre: string } | null } | null;
 }
 
 export const HistorialChofer: React.FC = () => {
@@ -38,6 +34,15 @@ export const HistorialChofer: React.FC = () => {
     try {
       setError('');
 
+      const { data: chofer, error: roleError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario?.id || '')
+        .maybeSingle();
+
+      if (roleError) throw roleError;
+      if (!chofer) throw new Error('No hay un perfil de chofer vinculado a esta cuenta.');
+
       let query = supabase
         .from('viajes')
         .select(`
@@ -45,27 +50,25 @@ export const HistorialChofer: React.FC = () => {
           chofer_id,
           pasajero_id,
           estado,
-          origen,
-          destino,
+          origen_referencia,
+          destino_referencia,
           distancia_km,
           tarifa_base,
-          tarifa_distancia,
-          total,
-          fecha_solicitud,
-          fecha_inicio,
-          fecha_fin,
-          calificacion_chofer_por_pasajero,
-          calificacion_pasajero_por_chofer,
-          perfiles!pasajero_id(nombre)
+          tarifa_total,
+          creado_en,
+          inicio_viaje,
+          fin_viaje,
+          calificacion_chofer,
+          pasajeros(perfil_id, perfiles(nombre))
         `)
-        .eq('chofer_id', usuario?.id || '');
+        .eq('chofer_id', chofer.id);
 
       if (filtroEstado !== 'todos') {
         query = query.eq('estado', filtroEstado);
       }
 
       const { data, error: dbError } = await query
-        .order('fecha_solicitud', { ascending: false })
+        .order('creado_en', { ascending: false })
         .range((page - 1) * itemsPerPage, page * itemsPerPage - 1);
 
       if (dbError) throw dbError;
@@ -134,7 +137,10 @@ export const HistorialChofer: React.FC = () => {
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-            <p className="text-red-700 font-semibold">❌ {error}</p>
+            <p role="alert" className="text-red-700 font-semibold">❌ {error}</p>
+            <button type="button" onClick={() => void cargarViajes()} className="mt-2 underline">
+              Reintentar
+            </button>
           </div>
         )}
 
@@ -181,7 +187,7 @@ export const HistorialChofer: React.FC = () => {
             <div className="bg-yellow-50 rounded-lg shadow-md p-4 border border-yellow-200">
               <p className="text-sm text-yellow-700 font-bold">Ingresos</p>
               <p className="text-3xl font-bold text-yellow-900">
-                ${viajes.reduce((sum, v) => sum + v.total, 0).toFixed(2)}
+                ${viajes.reduce((sum, v) => sum + v.tarifa_total, 0).toFixed(2)}
               </p>
             </div>
           </div>
@@ -200,13 +206,13 @@ export const HistorialChofer: React.FC = () => {
                   <div className="flex items-start justify-between">
                     <div className="flex-1">
                       <h2 className="text-lg font-bold text-gray-800">
-                        {viaje.origen} → {viaje.destino}
+                        {viaje.origen_referencia} → {viaje.destino_referencia}
                       </h2>
                       <p className="text-sm text-gray-600 mt-1">
-                        📅 {new Date(viaje.fecha_solicitud).toLocaleString()}
+                        📅 {new Date(viaje.creado_en).toLocaleString()}
                       </p>
                       <p className="text-sm text-gray-600">
-                        👤 {(viaje.perfiles as any)?.[0]?.nombre || 'Pasajero'}
+                        👤 {viaje.pasajeros?.perfiles?.nombre || 'Pasajero'}
                       </p>
                     </div>
                     <span className={`px-3 py-1 rounded-full text-sm font-bold border ${getEstadoColor(viaje.estado)}`}>
@@ -226,14 +232,14 @@ export const HistorialChofer: React.FC = () => {
                     </div>
                     <div>
                       <p className="text-xs text-gray-600 font-bold">Total</p>
-                      <p className="text-lg font-bold text-green-900">${viaje.total.toFixed(2)}</p>
+                      <p className="text-lg font-bold text-green-900">                      ${viaje.tarifa_total.toFixed(2)}</p>
                     </div>
                     <div>
                       <p className="text-xs text-gray-600 font-bold">Tiempo</p>
                       <p className="text-lg font-bold text-gray-800">
-                        {viaje.fecha_fin
+                        {viaje.fin_viaje
                           ? `${Math.round(
-                              (new Date(viaje.fecha_fin).getTime() - new Date(viaje.fecha_inicio || '').getTime()) /
+                              (new Date(viaje.fin_viaje).getTime() - new Date(viaje.inicio_viaje || '').getTime()) /
                                 60000
                             )} min`
                           : 'N/A'}
@@ -243,24 +249,13 @@ export const HistorialChofer: React.FC = () => {
 
                   {/* Calificaciones */}
                   <div className="flex gap-4">
-                    {viaje.calificacion_pasajero_por_chofer && (
+                    {viaje.calificacion_chofer && (
                       <div className="flex items-center gap-2 bg-yellow-50 rounded-lg px-3 py-2 border border-yellow-200">
                         <span className="text-lg">⭐</span>
                         <div>
-                          <p className="text-xs text-yellow-700 font-bold">Tu Calificación</p>
+                          <p className="text-xs text-yellow-700 font-bold">Calificación recibida</p>
                           <p className="text-sm font-bold text-yellow-900">
-                            {viaje.calificacion_pasajero_por_chofer}/5
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                    {viaje.calificacion_chofer_por_pasajero && (
-                      <div className="flex items-center gap-2 bg-blue-50 rounded-lg px-3 py-2 border border-blue-200">
-                        <span className="text-lg">⭐</span>
-                        <div>
-                          <p className="text-xs text-blue-700 font-bold">Calif. del Pasajero</p>
-                          <p className="text-sm font-bold text-blue-900">
-                            {viaje.calificacion_chofer_por_pasajero}/5
+                            {viaje.calificacion_chofer}/5
                           </p>
                         </div>
                       </div>

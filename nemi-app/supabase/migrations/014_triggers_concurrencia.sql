@@ -114,3 +114,15 @@ CREATE INDEX idx_turnos_chofer_vehiculo ON turnos_chofer(vehiculo_id, estado)
 
 CREATE INDEX idx_turnos_reparto_estado ON turnos_reparto(repartidor_id, estado) 
   WHERE estado = 'activo';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_chofer_one_active
+  ON turnos_chofer(chofer_id)
+  WHERE estado = 'activo';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_vehiculo_one_active
+  ON turnos_chofer(vehiculo_id)
+  WHERE estado = 'activo';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_repartidor_one_active
+  ON turnos_reparto(repartidor_id)
+  WHERE estado = 'activo';

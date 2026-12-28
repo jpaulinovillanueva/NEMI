@@ -1,0 +1,380 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '../../src/stores';
+
+const { hooksMock, supabaseMock, viajeServiceMock } = vi.hoisted(() => ({
+  hooksMock: {
+    useAuth: vi.fn(),
+  },
+  supabaseMock: {
+    from: vi.fn(),
+    rpc: vi.fn(),
+  },
+  viajeServiceMock: {
+    obtenerSolicitudesPendientes: vi.fn(),
+    proponerPrecio: vi.fn(),
+  },
+}));
+
+vi.mock('../../src/hooks', () => hooksMock);
+vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
+
+import { SolicitudesDisponibles } from '../../src/components/chofer/SolicitudesDisponibles';
+import { SeleccionVehiculo } from '../../src/components/chofer/SeleccionVehiculo';
+import { TurnoChofer } from '../../src/components/chofer/TurnoChofer';
+import { CalificarPasajero } from '../../src/components/chofer/CalificarPasajero';
+import { CerrarTurno } from '../../src/components/chofer/CerrarTurno';
+import { HistorialChofer } from '../../src/components/chofer/HistorialChofer';
+import { ViajeEnProgreso } from '../../src/components/chofer/ViajeEnProgreso';
+import { queuePostgrestResponses } from '../helpers/postgrest-mock';
+
+const ok = (data: unknown = null) => ({ data, error: null });
+
+const request = {
+  id: 'request-1',
+  pasajero_id: 'passenger-1',
+  origen_lat: 18.78,
+  origen_lng: -98.9,
+  origen_referencia: 'Centro',
+  destino_lat: 18.79,
+  destino_lng: -98.91,
+  destino_referencia: 'Clínica',
+  distancia_estimada: 3.2,
+  plazas_ocupadas: 1,
+  bebes_sin_plaza: 0,
+};
+
+const vehicle = {
+  id: 'vehicle-1',
+  placa: 'ABC123',
+  tipo: 'mototaxi',
+  chasis: 'CH123',
+  foto_unidad: null,
+};
+
+function CurrentPath() {
+  return <output data-testid="path">{useLocation().pathname}</output>;
+}
+
+function renderAt(path: string, page: ReactNode, route = path) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <CurrentPath />
+      <Routes>
+        <Route path={route} element={page} />
+        <Route path="*" element={<p>Ruta destino</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  sessionStorage.clear();
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  useAuthStore.getState().limpiar();
+  useAuthStore.getState().setPerfil({
+    id: 'driver-1',
+    email: 'chofer@nemi.test',
+    tipo_usuario: 'chofer',
+    nombre: 'Chofer Local',
+    telefono: '5550100',
+    foto_perfil: null,
+    activo: true,
+    region_id: 'region-jona',
+    creado_en: '2026-01-01T00:00:00Z',
+    actualizado_en: '2026-01-01T00:00:00Z',
+  });
+  hooksMock.useAuth.mockReturnValue({ usuario: { id: 'driver-1' } });
+  viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([]);
+  viajeServiceMock.proponerPrecio.mockResolvedValue(request);
+});
+
+describe('SolicitudesDisponibles', () => {
+  it('muestra estado vacío cuando no hay solicitudes recientes', async () => {
+    renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
+
+    expect(await screen.findByRole('heading', { name: 'Sin solicitudes' })).toBeInTheDocument();
+    expect(screen.getByText(/La tarifa la propones por plaza/)).toBeInTheDocument();
+    expect(viajeServiceMock.obtenerSolicitudesPendientes).toHaveBeenCalledWith('region-jona');
+  });
+
+  it('permite proponer un precio por plaza cuando el chofer tiene turno activo', async () => {
+    viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([request]);
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok({ id: 'shift-1' }),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
+
+    expect(await screen.findByText('Centro')).toBeInTheDocument();
+    expect(screen.getByText('Distancia estimada: 3.2 km')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Tu precio por pasajero (MXN)'), '42');
+    await user.click(screen.getByRole('button', { name: 'Proponer precio por plaza' }));
+
+    expect(await screen.findByText('Oferta enviada al pasajero. El viaje solo se crea cuando confirme.'))
+      .toBeInTheDocument();
+    expect(viajeServiceMock.proponerPrecio).toHaveBeenCalledWith(request.id, 'shift-1', 42, false);
+  });
+
+  it('expone un error claro cuando el chofer no tiene turno activo', async () => {
+    viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([request]);
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok(null),
+    ]);
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
+
+    await screen.findByText('Centro');
+    await userEvent.type(screen.getByLabelText('Tu precio por pasajero (MXN)'), '42');
+    await userEvent.click(screen.getByRole('button', { name: 'Proponer precio por plaza' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No tienes un turno activo. Inicia turno antes de ofertar.');
+    expect(viajeServiceMock.proponerPrecio).not.toHaveBeenCalled();
+    logError.mockRestore();
+  });
+});
+
+describe('SeleccionVehiculo', () => {
+  it('ofrece registrar un vehículo cuando el usuario aún no tiene uno', async () => {
+    queuePostgrestResponses(supabaseMock, [ok({ id: 'driver-role-1' }), ok([])]);
+    const user = userEvent.setup();
+    renderAt('/chofer/seleccionar-vehiculo', <SeleccionVehiculo />);
+
+    expect(await screen.findByText(/No tienes vehículos registrados/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Registrar Vehículo' }));
+    expect(screen.getByTestId('path')).toHaveTextContent('/chofer/registro-vehiculo');
+  });
+
+  it('transforma vehículos vinculados y guarda la selección si no existe turno activo', async () => {
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok([{ vehiculo_id: vehicle.id, tipo_relacion: 'solo_yo', vehiculos: vehicle }]),
+      ok(null),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/seleccionar-vehiculo', <SeleccionVehiculo />);
+
+    expect(await screen.findByRole('heading', { name: 'ABC123' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '✅ Seleccionar' }));
+
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/chofer/dashboard'));
+    expect(sessionStorage.getItem('vehiculoSeleccionado')).toBe(vehicle.id);
+  });
+
+  it('bloquea cambio de vehículo si ya existe un turno y permite reintentar la consulta', async () => {
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok([{ vehiculo_id: vehicle.id, tipo_relacion: 'familiar', vehiculos: vehicle }]),
+      ok({ id: 'active-shift' }),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/seleccionar-vehiculo', <SeleccionVehiculo />);
+    await screen.findByRole('heading', { name: 'ABC123' });
+    await user.click(screen.getByRole('button', { name: '✅ Seleccionar' }));
+
+    expect(await screen.findByText(/Ya tienes un turno activo. Ciérralo antes de cambiar de vehículo/))
+      .toBeInTheDocument();
+    expect(sessionStorage.getItem('vehiculoSeleccionado')).toBeNull();
+  });
+});
+
+describe('TurnoChofer', () => {
+  it('crea el turno con el rol de chofer y las columnas reales del esquema', async () => {
+    sessionStorage.setItem('vehiculoSeleccionado', vehicle.id);
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok(vehicle),
+      ok(null),
+      ok(null),
+      ok({ id: 'shift-1', estado: 'activo', inicio: '2026-11-30T12:00:00Z' }),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/turno', <TurnoChofer />);
+
+    await screen.findByRole('button', { name: '🟢 Iniciar Turno' });
+    await user.click(screen.getByRole('button', { name: '🟢 Iniciar Turno' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar' }));
+
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/chofer/dashboard'));
+    const insert = postgrest.calls.find(call => call.table === 'turnos_chofer' && call.method === 'insert');
+    expect(insert?.args[0]).toMatchObject({
+      chofer_id: 'driver-role-1',
+      vehiculo_id: vehicle.id,
+      estado: 'activo',
+    });
+    expect(insert?.args[0]).toHaveProperty('inicio');
+    expect(insert?.args[0]).not.toHaveProperty('usuario_id');
+  });
+});
+
+describe('CalificarPasajero', () => {
+  it('pide confirmación antes de registrar la calificación del pasajero', async () => {
+    const trip = {
+      id: 'ride-1',
+      pasajero_id: 'passenger-role-1',
+      estado: 'completado',
+      tarifa_total: 45,
+      fin_viaje: '2026-11-30T12:30:00Z',
+      pasajeros: [{
+        perfil_id: 'passenger-profile-1',
+        perfiles: [{ nombre: 'Pasajera A', foto_perfil_url: null }],
+      }],
+    };
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok(trip),
+      ok(null),
+      ok(null),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/calificar/ride-1', <CalificarPasajero />, '/chofer/calificar/:id');
+
+    expect(await screen.findByRole('heading', { name: 'Pasajera A' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Calificar con 4 estrellas' }));
+    await user.type(screen.getByLabelText('Comentario (Opcional)'), 'Puntual y amable');
+    await user.click(screen.getByRole('button', { name: '✅ Enviar Calificación' }));
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument();
+    expect(postgrest.calls.some(call => call.table === 'calificaciones' && call.method === 'insert'))
+      .toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/chofer/dashboard'));
+    const insert = postgrest.calls.find(call => call.table === 'calificaciones' && call.method === 'insert');
+    expect(insert?.args[0]).toMatchObject({
+      origen_tipo: 'chofer',
+      origen_id: 'driver-1',
+      destino_tipo: 'pasajero',
+      destino_id: 'passenger-profile-1',
+      puntuacion: 4,
+      comentario: 'Puntual y amable',
+      viaje_id: 'ride-1',
+    });
+  });
+});
+
+describe('CerrarTurno', () => {
+  it('bloquea el cierre mientras el chofer tiene un viaje activo', async () => {
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok({ id: 'shift-1', inicio: '2026-11-30T12:00:00Z' }),
+      ok([{ id: 'ride-1' }]),
+    ]);
+    renderAt('/chofer/cerrar-turno', <CerrarTurno />);
+
+    expect(await screen.findByText('Finaliza o cancela el viaje activo antes de cerrar tu turno.'))
+      .toHaveAttribute('role', 'status');
+    expect(screen.getByRole('button', { name: '⏹️ Confirmar Cierre de Turno' })).toBeDisabled();
+  });
+
+  it('cierra el turno usando chofer_id, estado y fin del esquema', async () => {
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok({ id: 'shift-1', inicio: '2026-11-30T12:00:00Z' }),
+      ok([]),
+      ok([{ tarifa_chofer: 80, calificacion_chofer: 5 }]),
+      ok([]),
+      ok(null),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/cerrar-turno', <CerrarTurno />);
+
+    await user.click(await screen.findByRole('button', { name: '⏹️ Confirmar Cierre de Turno' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/chofer/dashboard'));
+
+    expect(postgrest.calls.find(call => call.table === 'choferes' && call.method === 'eq')?.args)
+      .toEqual(['perfil_id', 'driver-1']);
+    const shiftUpdate = postgrest.calls.find(
+      call => call.table === 'turnos_chofer' && call.method === 'update',
+    );
+    expect(shiftUpdate?.args[0]).toMatchObject({ estado: 'finalizado' });
+    expect(shiftUpdate?.args[0]).toHaveProperty('fin');
+    expect(postgrest.calls.some(
+      call => call.table === 'turnos_chofer' && call.method === 'eq' && call.args[0] === 'usuario_id',
+    )).toBe(false);
+  });
+});
+
+describe('HistorialChofer', () => {
+  it('carga viajes del rol de chofer con columnas actuales y presenta sus totales', async () => {
+    const ride = {
+      id: 'ride-history-1',
+      chofer_id: 'driver-role-1',
+      pasajero_id: 'passenger-role-1',
+      estado: 'completado',
+      origen_referencia: 'Centro',
+      destino_referencia: 'Clínica',
+      distancia_km: 3.5,
+      tarifa_base: 20,
+      tarifa_total: 50,
+      creado_en: '2026-11-30T12:00:00Z',
+      inicio_viaje: '2026-11-30T12:05:00Z',
+      fin_viaje: '2026-11-30T12:25:00Z',
+      calificacion_chofer: 5,
+      pasajeros: { perfiles: { nombre: 'Pasajera A' } },
+    };
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok([ride]),
+    ]);
+    renderAt('/chofer/historial', <HistorialChofer />);
+
+    expect(await screen.findByText('Centro → Clínica')).toBeInTheDocument();
+    expect(screen.getByText(/Pasajera A/)).toBeInTheDocument();
+    expect(screen.getByText('3.50 km')).toBeInTheDocument();
+    expect(screen.getAllByText('$50.00')).toHaveLength(2);
+    expect(screen.getByText('20 min')).toBeInTheDocument();
+    expect(postgrest.calls.some(
+      call => call.table === 'viajes' && call.method === 'eq' &&
+        call.args[0] === 'chofer_id' && call.args[1] === 'driver-role-1',
+    )).toBe(true);
+    expect(postgrest.calls.some(
+      call => call.table === 'viajes' && call.method === 'order' && call.args[0] === 'creado_en',
+    )).toBe(true);
+  });
+});
+
+describe('ViajeEnProgreso', () => {
+  it('filtra consulta y transición por el rol autenticado y registra el nuevo estado', async () => {
+    const ride = {
+      id: 'ride-1',
+      chofer_id: 'driver-role-1',
+      estado: 'asignado',
+      actualizado_en: '2026-11-30T12:00:00Z',
+      origen_referencia: 'Centro',
+      destino_referencia: 'Clínica',
+      distancia_km: 3.2,
+      tarifa_chofer: 45,
+    };
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok(ride),
+      ok({ id: 'driver-role-1' }),
+      ok({ ...ride, estado: 'en_camino' }),
+    ]);
+    supabaseMock.rpc.mockResolvedValue({ data: { ...ride, estado: 'en_camino' }, error: null });
+    const user = userEvent.setup();
+    renderAt('/chofer/viaje/ride-1', <ViajeEnProgreso />, '/chofer/viaje/:id');
+
+    expect(await screen.findByText('ASIGNADO')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '✅ EN_CAMINO' }));
+    expect(await screen.findByText('EN_CAMINO')).toBeInTheDocument();
+
+    const tripCalls = postgrest.calls.filter(call => call.table === 'viajes');
+    expect(tripCalls.some(
+      call => call.method === 'eq' && call.args[0] === 'chofer_id' && call.args[1] === 'driver-role-1',
+    )).toBe(true);
+    expect(tripCalls.some(call => call.method === 'update')).toBe(false);
+    expect(supabaseMock.rpc).toHaveBeenCalledWith('transicionar_estado_viaje', {
+      p_viaje_id: 'ride-1',
+      p_nuevo_estado: 'en_camino',
+    });
+  });
+});

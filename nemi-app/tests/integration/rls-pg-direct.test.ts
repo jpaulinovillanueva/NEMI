@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
-import { queryAsUser, queryAsServiceRole, TEST_USERS_DIRECT, closePool } from '../helpers/pg-direct';
+import { getTestProfile, queryAsUser, queryAsServiceRole, closePool } from '../helpers/pg-direct';
 
 describe('RLS Policies - PostgreSQL Direct Tests', () => {
   afterAll(async () => {
@@ -22,10 +22,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
 
   describe('1. Pasajero Data Isolation', () => {
     it('Pasajero A debe poder ver su perfil', async () => {
+      const user = await getTestProfile('pasajero_a');
       const result = await queryAsUser(
         'pasajero_a',
         'SELECT id, email, tipo_usuario FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.pasajero_a.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -33,19 +34,21 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Pasajero A NO puede ver perfil de Pasajero B', async () => {
+      const other = await getTestProfile('pasajero_b');
       const result = await queryAsUser(
         'pasajero_a',
         'SELECT id, email FROM perfiles WHERE id = $1 AND tipo_usuario = $2',
-        [TEST_USERS_DIRECT.pasajero_b.id, 'pasajero']
+        [other.id, 'pasajero']
       );
       
       // Depending on RLS policy, could be 0 rows or error
       // For this test, we just verify it doesn't return pasajero_b data
-      const hasOtherUser = result.rows.some((r: any) => r.id === TEST_USERS_DIRECT.pasajero_b.id);
+      const hasOtherUser = result.rows.some((r: any) => r.id === other.id);
       expect(hasOtherUser).toBe(false);
     });
 
     it('Consulta sin filtro por usuario devuelve solo datos propios', async () => {
+      const user = await getTestProfile('pasajero_a');
       // Query sin WHERE - RLS debe filtrar automáticamente
       const result = await queryAsUser(
         'pasajero_a',
@@ -55,16 +58,17 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
       
       // Debe devolver solo perfiles del usuario actual (1 mínimo)
       const userIds = result.rows.map((r: any) => r.id);
-      expect(userIds.includes(TEST_USERS_DIRECT.pasajero_a.id)).toBe(true);
+      expect(userIds.includes(user.id)).toBe(true);
     });
   });
 
   describe('2. Chofer Access Control', () => {
     it('Chofer puede consultar su perfil', async () => {
+      const user = await getTestProfile('chofer_a');
       const result = await queryAsUser(
         'chofer_a',
         'SELECT id, tipo_usuario FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.chofer_a.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -72,10 +76,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Chofer A NO puede ver perfil de Chofer B', async () => {
+      const other = await getTestProfile('chofer_b');
       const result = await queryAsUser(
         'chofer_a',
         'SELECT id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.chofer_b.id]
+        [other.id]
       );
       
       expect(result.rows.length).toBe(0);
@@ -84,10 +89,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
 
   describe('3. Comercio Data Isolation', () => {
     it('Comercio A puede consultar su perfil', async () => {
+      const user = await getTestProfile('comercio_a');
       const result = await queryAsUser(
         'comercio_a',
         'SELECT id, tipo_usuario FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.comercio_a.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -95,10 +101,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Comercio A NO puede ver perfil de Comercio B', async () => {
+      const other = await getTestProfile('comercio_b');
       const result = await queryAsUser(
         'comercio_a',
         'SELECT id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.comercio_b.id]
+        [other.id]
       );
       
       expect(result.rows.length).toBe(0);
@@ -107,10 +114,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
 
   describe('4. Repartidor Access', () => {
     it('Repartidor puede consultar su perfil', async () => {
+      const user = await getTestProfile('repartidor_a');
       const result = await queryAsUser(
         'repartidor_a',
         'SELECT id, tipo_usuario FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.repartidor_a.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -120,10 +128,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
 
   describe('5. Soporte Regional Isolation', () => {
     it('Soporte Jonacatepec puede consultar su perfil', async () => {
+      const user = await getTestProfile('soporte_jonacatepec');
       const result = await queryAsUser(
         'soporte_jonacatepec',
         'SELECT id, tipo_usuario, region_id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.soporte_jonacatepec.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -131,20 +140,22 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Soporte Jonacatepec NO puede ver perfil de Soporte Tepoztlán', async () => {
+      const other = await getTestProfile('soporte_tepoztlan');
       const result = await queryAsUser(
         'soporte_jonacatepec',
         'SELECT id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.soporte_tepoztlan.id]
+        [other.id]
       );
       
       expect(result.rows.length).toBe(0);
     });
 
     it('Soporte Tepoztlán puede consultar su perfil', async () => {
+      const user = await getTestProfile('soporte_tepoztlan');
       const result = await queryAsUser(
         'soporte_tepoztlan',
         'SELECT id, tipo_usuario, region_id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.soporte_tepoztlan.id]
+        [user.id]
       );
       
       expect(result.rows.length).toBe(1);
@@ -152,10 +163,11 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Soporte Tepoztlán NO puede ver perfil de Soporte Jonacatepec', async () => {
+      const other = await getTestProfile('soporte_jonacatepec');
       const result = await queryAsUser(
         'soporte_tepoztlan',
         'SELECT id FROM perfiles WHERE id = $1',
-        [TEST_USERS_DIRECT.soporte_jonacatepec.id]
+        [other.id]
       );
       
       expect(result.rows.length).toBe(0);
@@ -164,6 +176,7 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
 
   describe('6. INSERT/UPDATE Restrictions', () => {
     it('Pasajero NO puede insertar perfil con tipo_usuario diferente', async () => {
+      const user = await getTestProfile('pasajero_a');
       // Intentar insertar como admin
       try {
         await queryAsUser(
@@ -176,7 +189,7 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
             'Fake User',
             '+525551234567',
             'admin',
-            TEST_USERS_DIRECT.pasajero_a.region_id
+            user.region_id
           ]
         );
         // Si llegó aquí, RLS no funcionó
@@ -188,17 +201,18 @@ describe('RLS Policies - PostgreSQL Direct Tests', () => {
     });
 
     it('Pasajero NO puede UPDATE perfil de otro usuario', async () => {
+      const other = await getTestProfile('pasajero_b');
       try {
         await queryAsUser(
           'pasajero_a',
           `UPDATE perfiles SET nombre = $1 WHERE id = $2`,
-          ['Hacked Name', TEST_USERS_DIRECT.pasajero_b.id]
+          ['Hacked Name', other.id]
         );
         // Si llegó aquí sin error, RLS no funcionó
         // Verificar que no se actualizó realmente
         const verify = await queryAsServiceRole(
           'SELECT nombre FROM perfiles WHERE id = $1',
-          [TEST_USERS_DIRECT.pasajero_b.id]
+          [other.id]
         );
         expect(verify.rows[0].nombre).not.toBe('Hacked Name');
       } catch (err) {

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
+import { repartidorService } from '../../services/repartidor';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
 import type { Pedido, TurnoReparto } from '../../types/database';
@@ -23,26 +24,27 @@ export const RepartidorDashboard: React.FC = () => {
       setCargando(true);
       setError(null);
 
-      // Cargar turno activo
-      const { data: turno } = await supabase
+      const { data: repartidor, error: roleError } = await supabase
+        .from('repartidores')
+        .select('id')
+        .eq('perfil_id', usuario.id)
+        .maybeSingle();
+
+      if (roleError) throw roleError;
+      if (!repartidor) throw new Error('No hay un perfil de repartidor vinculado a esta cuenta.');
+
+      const { data: turno, error: turnoError } = await supabase
         .from('turnos_reparto')
         .select('*')
-        .eq('repartidor_id', perfil.id)
+        .eq('repartidor_id', repartidor.id)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
+      if (turnoError) throw turnoError;
 
       setTurnoActivo(turno || null);
 
       if (turno) {
-        // Cargar asignaciones actuales
-        const { data: asigs, error: err } = await supabase
-          .from('pedidos')
-          .select('*')
-          .eq('repartidor_id', perfil.id)
-          .in('estado', ['listo', 'en_camino', 'entregado']);
-
-        if (err) throw err;
-        setAsignaciones(asigs || []);
+        setAsignaciones(await repartidorService.obtenerPedidosAsignados(repartidor.id));
       }
     } catch (err) {
       console.error('Error cargando datos:', err);
@@ -109,7 +111,7 @@ export const RepartidorDashboard: React.FC = () => {
                   <div className="flex justify-between items-start mb-2">
                     <div>
                       <p className="font-semibold text-gray-800">{pedido.cliente_nombre}</p>
-                      <p className="text-xs text-gray-500">{pedido.direccion_entrega}</p>
+                      <p className="text-xs text-gray-500">{pedido.cliente_referencia}</p>
                     </div>
                     <span className={`px-2 py-1 text-xs rounded font-semibold ${
                       pedido.estado === 'en_camino' ? 'bg-blue-100 text-blue-800' :
@@ -119,7 +121,7 @@ export const RepartidorDashboard: React.FC = () => {
                       {pedido.estado}
                     </span>
                   </div>
-                  <p className="text-sm font-bold text-green-900">${pedido.total.toFixed(2)}</p>
+                  <p className="text-sm font-bold text-green-900">${pedido.total_pedido.toFixed(2)}</p>
                 </div>
               ))}
             </div>

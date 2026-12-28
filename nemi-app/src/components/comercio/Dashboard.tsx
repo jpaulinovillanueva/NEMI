@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
+import { comercioService } from '../../services/comercio';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
 import type { Pedido } from '../../types/database';
@@ -23,26 +23,13 @@ export const ComercialoDashboard: React.FC = () => {
       setCargando(true);
       setError(null);
 
-      // Cargar pedido activo
-      const { data: activo } = await supabase
-        .from('pedidos')
-        .select('*')
-        .eq('comercio_id', perfil.id)
-        .in('estado', ['confirmado', 'preparando', 'listo', 'en_camino'])
-        .single();
-
-      setPedidoActivo(activo || null);
-
-      // Cargar todos los pedidos
-      const { data: todosLosPedidos, error: err } = await supabase
-        .from('pedidos')
-        .select('*')
-        .eq('comercio_id', perfil.id)
-        .order('creado_en', { ascending: false })
-        .limit(20);
-
-      if (err) throw err;
-      setPedidos(todosLosPedidos || []);
+      const comercio = await comercioService.obtenerComercioPorPerfil(usuario.id);
+      if (!comercio) throw new Error('No hay un comercio vinculado a esta cuenta.');
+      const todosLosPedidos = await comercioService.obtenerPedidosComercio(comercio.id);
+      setPedidos(todosLosPedidos.slice(0, 20));
+      setPedidoActivo(todosLosPedidos.find(pedido =>
+        ['confirmado', 'preparando', 'listo', 'asignado', 'recogido', 'en_camino'].includes(pedido.estado),
+      ) ?? null);
     } catch (err) {
       console.error('Error cargando pedidos:', err);
       setError('Error al cargar pedidos');
@@ -65,7 +52,7 @@ export const ComercialoDashboard: React.FC = () => {
         {/* Botones principales */}
         <div className="grid grid-cols-2 gap-4">
           <button
-            onClick={() => navigate('/comercio/catalogo')}
+            onClick={() => navigate('/comercio/productos')}
             className="bg-green-900 text-white py-4 rounded-lg hover:bg-green-800 transition"
           >
             📋 Catálogo
@@ -86,7 +73,7 @@ export const ComercialoDashboard: React.FC = () => {
               <p className="text-sm"><strong>Cliente:</strong> {pedidoActivo.cliente_nombre}</p>
               <p className="text-sm"><strong>Teléfono:</strong> {pedidoActivo.cliente_telefono}</p>
               <p className="text-sm"><strong>Estado:</strong> <span className="bg-orange-100 text-orange-800 px-2 py-1 rounded">{pedidoActivo.estado}</span></p>
-              <p className="text-lg font-bold text-green-900">${pedidoActivo.total.toFixed(2)}</p>
+              <p className="text-lg font-bold text-green-900">${pedidoActivo.total_pedido.toFixed(2)}</p>
             </div>
             <button
               onClick={() => navigate(`/comercio/pedido/${pedidoActivo.id}`)}
@@ -126,7 +113,7 @@ export const ComercialoDashboard: React.FC = () => {
                       {pedido.estado}
                     </span>
                   </div>
-                  <p className="text-sm font-bold text-green-900 mt-2">${pedido.total.toFixed(2)}</p>
+                  <p className="text-sm font-bold text-green-900 mt-2">${pedido.total_pedido.toFixed(2)}</p>
                 </div>
               ))}
             </div>

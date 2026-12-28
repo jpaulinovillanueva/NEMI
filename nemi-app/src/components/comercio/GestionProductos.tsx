@@ -1,25 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '../../config/supabase';
+import { comercioService, type Producto } from '../../services/comercio';
 import { useAuth } from '../../hooks';
 import { NavBar } from '../common/NavBar';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { Loading } from '../common/States';
 
-interface Producto {
-  id: string;
-  nombre: string;
-  descripcion?: string;
-  precio: number;
-  categoria: string;
-  disponible: boolean;
-  foto_url?: string;
-}
-
 interface ProductoForm {
   nombre: string;
   descripcion: string;
-  precio: number;
+  precio: string;
   categoria: string;
   disponible: boolean;
 }
@@ -27,71 +17,79 @@ interface ProductoForm {
 export const GestionProductos: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
+  const usuarioId = usuario?.id;
   const [comercioId, setComercioId] = useState<string | null>(null);
   const [productos, setProductos] = useState<Producto[]>([]);
   const [loading, setLoading] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
+  const [mensajeExito, setMensajeExito] = useState('');
   const [modoEdicion, setModoEdicion] = useState(false);
   const [productoEditando, setProductoEditando] = useState<string | null>(null);
+  const [productoAEliminar, setProductoAEliminar] = useState<Producto | null>(null);
   const [showConfirm, setShowConfirm] = useState(false);
   const [showConfirmEliminar, setShowConfirmEliminar] = useState(false);
+  const requestGeneration = useRef(0);
+  const operationInProgress = useRef(false);
 
   const [form, setForm] = useState<ProductoForm>({
     nombre: '',
     descripcion: '',
-    precio: 0,
+    precio: '',
     categoria: 'general',
     disponible: true,
   });
 
   const cargarDatos = useCallback(async () => {
+    const generation = ++requestGeneration.current;
     try {
       setLoading(true);
       setError('');
 
-      // Obtener comercio del usuario
-      const { data: comercioData } = await supabase
-        .from('comercios')
-        .select('id')
-        .eq('usuario_id', usuario?.id)
-        .single();
-
+      if (!usuarioId) throw new Error('Se requiere una sesión para cargar el catálogo');
+      const comercioData = await comercioService.obtenerComercioPorPerfil(usuarioId);
+      if (generation !== requestGeneration.current) return;
       if (!comercioData) {
         setError('No hay comercio registrado');
         setComercioId(null);
+        setProductos([]);
         return;
       }
 
       setComercioId(comercioData.id);
-
-      // Cargar productos
-      const { data: productosData } = await supabase
-        .from('productos')
-        .select('*')
-        .eq('comercio_id', comercioData.id)
-        .order('nombre', { ascending: true });
-
-      setProductos(productosData || []);
+      const productosCargados = await comercioService.obtenerProductos(comercioData.id);
+      if (generation !== requestGeneration.current) return;
+      setProductos(productosCargados);
     } catch (err) {
-      const mensaje = err instanceof Error ? err.message : 'Error cargando datos';
-      setError(mensaje);
-      console.error('Error:', err);
+      if (generation === requestGeneration.current) {
+        const mensaje = err instanceof Error ? err.message : 'Error cargando datos';
+        setError(mensaje);
+        console.error('Error cargando catálogo:', err);
+      }
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
-  }, [usuario]);
+  }, [usuarioId]);
 
   useEffect(() => {
-    if (!usuario) return;
-    cargarDatos();
-  }, [usuario, cargarDatos]);
+    if (!usuarioId) {
+      setComercioId(null);
+      setProductos([]);
+      setLoading(false);
+      return;
+    }
+
+    void cargarDatos();
+    return () => {
+      requestGeneration.current += 1;
+    };
+  }, [usuarioId, cargarDatos]);
 
   const limpiarFormulario = () => {
     setForm({
       nombre: '',
       descripcion: '',
-      precio: 0,
+      precio: '',
       categoria: 'general',
       disponible: true,
     });
@@ -99,16 +97,18 @@ export const GestionProductos: React.FC = () => {
     setModoEdicion(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
+    setMensajeExito('');
 
     if (!form.nombre.trim()) {
       setError('El nombre del producto es obligatorio');
       return;
     }
 
-    if (form.precio <= 0) {
+    const precio = Number(form.precio);
+    if (!Number.isFinite(precio) || precio <= 0) {
       setError('El precio debe ser mayor que 0');
       return;
     }
@@ -118,81 +118,34 @@ export const GestionProductos: React.FC = () => {
       return;
     }
 
+    setShowConfirm(true);
+  };
+
+  const guardarProducto = async () => {
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
     setGuardando(true);
-
+    setError('');
+    setMensajeExito('');
     try {
+      if (!comercioId) throw new Error('No hay comercio registrado');
+      const cambios = { ...form, precio: Number(form.precio) };
       if (modoEdicion && productoEditando) {
-        // Actualizar producto
-        const { error: updateError } = await supabase
-          .from('productos')
-          .update({
-            nombre: form.nombre,
-            descripcion: form.descripcion || null,
-            precio: form.precio,
-            categoria: form.categoria,
-            disponible: form.disponible,
-            fecha_actualizacion: new Date().toISOString(),
-          })
-          .eq('id', productoEditando);
-
-        if (updateError) throw updateError;
-
-        // Registrar en auditoría
-        await supabase
-          .from('auditoria')
-          .insert([
-            {
-              usuario_id: usuario?.id,
-              tipo_evento: 'producto_actualizado',
-              detalles: {
-                producto_id: productoEditando,
-                nombre: form.nombre,
-              },
-              timestamp: new Date().toISOString(),
-            },
-          ]);
+        await comercioService.actualizarProducto(comercioId, productoEditando, cambios);
       } else {
-        // Crear nuevo producto
-        const { error: insertError } = await supabase
-          .from('productos')
-          .insert([
-            {
-              comercio_id: comercioId,
-              nombre: form.nombre,
-              descripcion: form.descripcion || null,
-              precio: form.precio,
-              categoria: form.categoria,
-              disponible: form.disponible,
-              fecha_registro: new Date().toISOString(),
-            },
-          ]);
-
-        if (insertError) throw insertError;
-
-        // Registrar en auditoría
-        await supabase
-          .from('auditoria')
-          .insert([
-            {
-              usuario_id: usuario?.id,
-              tipo_evento: 'producto_creado',
-              detalles: {
-                comercio_id: comercioId,
-                nombre: form.nombre,
-              },
-              timestamp: new Date().toISOString(),
-            },
-          ]);
+        await comercioService.crearProducto(comercioId, cambios);
       }
 
       await cargarDatos();
-      limpiarFormulario();
       setShowConfirm(false);
+      limpiarFormulario();
+      setMensajeExito(modoEdicion ? 'Producto actualizado correctamente.' : 'Producto agregado al catálogo.');
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error guardando producto';
       setError(mensaje);
-      console.error('Error:', err);
+      console.error('Error guardando producto:', err);
     } finally {
+      operationInProgress.current = false;
       setGuardando(false);
     }
   };
@@ -201,7 +154,7 @@ export const GestionProductos: React.FC = () => {
     setForm({
       nombre: producto.nombre,
       descripcion: producto.descripcion || '',
-      precio: producto.precio,
+      precio: String(producto.precio),
       categoria: producto.categoria,
       disponible: producto.disponible,
     });
@@ -209,53 +162,46 @@ export const GestionProductos: React.FC = () => {
     setModoEdicion(true);
   };
 
-  const handleEliminar = async (productoId: string) => {
+  const desactivarProducto = async () => {
+    if (!productoAEliminar || operationInProgress.current) return;
+    operationInProgress.current = true;
+    setGuardando(true);
+    setError('');
+    setMensajeExito('');
     try {
-      setGuardando(true);
-
-      const { error: deleteError } = await supabase
-        .from('productos')
-        .delete()
-        .eq('id', productoId);
-
-      if (deleteError) throw deleteError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario?.id,
-            tipo_evento: 'producto_eliminado',
-            detalles: {
-              producto_id: productoId,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-
+      if (!comercioId) throw new Error('No hay comercio registrado');
+      await comercioService.desactivarProducto(comercioId, productoAEliminar.id);
       await cargarDatos();
       setShowConfirmEliminar(false);
+      setMensajeExito(`“${productoAEliminar.nombre}” se marcó como no disponible.`);
+      setProductoAEliminar(null);
     } catch (err) {
-      const mensaje = err instanceof Error ? err.message : 'Error eliminando producto';
+      const mensaje = err instanceof Error ? err.message : 'Error desactivando producto';
       setError(mensaje);
+      console.error('Error desactivando producto:', err);
     } finally {
+      operationInProgress.current = false;
       setGuardando(false);
     }
   };
 
   const toggleDisponibilidad = async (producto: Producto) => {
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
+    setGuardando(true);
+    setError('');
+    setMensajeExito('');
     try {
-      const { error } = await supabase
-        .from('productos')
-        .update({ disponible: !producto.disponible })
-        .eq('id', producto.id);
-
-      if (error) throw error;
+      if (!comercioId) throw new Error('No hay comercio registrado');
+      await comercioService.cambiarDisponibilidadProducto(comercioId, producto.id, !producto.disponible);
       await cargarDatos();
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error actualizando disponibilidad';
       setError(mensaje);
+      console.error('Error actualizando disponibilidad:', err);
+    } finally {
+      operationInProgress.current = false;
+      setGuardando(false);
     }
   };
 
@@ -280,9 +226,14 @@ export const GestionProductos: React.FC = () => {
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
             <p className="text-red-700 font-semibold">❌ {error}</p>
           </div>
+        )}
+        {mensajeExito && (
+          <p role="status" className="bg-green-50 border border-green-200 rounded-lg p-4 text-green-800">
+            {mensajeExito}
+          </p>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -294,12 +245,14 @@ export const GestionProductos: React.FC = () => {
 
             {/* Nombre */}
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-1">Nombre</label>
+              <label htmlFor="producto-nombre" className="block text-sm font-bold text-gray-700 mb-1">Nombre</label>
               <input
+                id="producto-nombre"
                 type="text"
                 value={form.nombre}
-                onChange={e => setForm({ ...form, nombre: e.target.value })}
+                onChange={e => setForm(current => ({ ...current, nombre: e.target.value }))}
                 placeholder="Ej: Tacos al pastor"
+                aria-required="true"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
                 disabled={guardando}
               />
@@ -307,10 +260,11 @@ export const GestionProductos: React.FC = () => {
 
             {/* Descripción */}
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-1">Descripción</label>
+              <label htmlFor="producto-descripcion" className="block text-sm font-bold text-gray-700 mb-1">Descripción</label>
               <textarea
+                id="producto-descripcion"
                 value={form.descripcion}
-                onChange={e => setForm({ ...form, descripcion: e.target.value })}
+                onChange={e => setForm(current => ({ ...current, descripcion: e.target.value }))}
                 placeholder="Detalles del producto..."
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none resize-none h-20"
                 disabled={guardando}
@@ -319,14 +273,16 @@ export const GestionProductos: React.FC = () => {
 
             {/* Precio */}
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-1">Precio ($)</label>
+              <label htmlFor="producto-precio" className="block text-sm font-bold text-gray-700 mb-1">Precio ($)</label>
               <input
+                id="producto-precio"
                 type="number"
                 step="0.01"
                 min="0"
                 value={form.precio}
-                onChange={e => setForm({ ...form, precio: parseFloat(e.target.value) })}
+                onChange={e => setForm(current => ({ ...current, precio: e.target.value }))}
                 placeholder="0.00"
+                aria-required="true"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
                 disabled={guardando}
               />
@@ -334,10 +290,11 @@ export const GestionProductos: React.FC = () => {
 
             {/* Categoría */}
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-1">Categoría</label>
+              <label htmlFor="producto-categoria" className="block text-sm font-bold text-gray-700 mb-1">Categoría</label>
               <select
+                id="producto-categoria"
                 value={form.categoria}
-                onChange={e => setForm({ ...form, categoria: e.target.value })}
+                onChange={e => setForm(current => ({ ...current, categoria: e.target.value }))}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
                 disabled={guardando}
               >
@@ -349,11 +306,12 @@ export const GestionProductos: React.FC = () => {
             </div>
 
             {/* Disponibilidad */}
-            <label className="flex items-center gap-2 p-2 border border-gray-200 rounded-lg cursor-pointer hover:bg-gray-50">
+            <label htmlFor="producto-disponible" className="flex items-center gap-2 p-2 border border-gray-200 rounded-lg cursor-pointer hover:bg-gray-50">
               <input
+                id="producto-disponible"
                 type="checkbox"
                 checked={form.disponible}
-                onChange={e => setForm({ ...form, disponible: e.target.checked })}
+                onChange={e => setForm(current => ({ ...current, disponible: e.target.checked }))}
                 disabled={guardando}
                 className="w-4 h-4"
               />
@@ -365,7 +323,6 @@ export const GestionProductos: React.FC = () => {
               <button
                 type="submit"
                 disabled={guardando}
-                onClick={() => setShowConfirm(true)}
                 className="w-full bg-green-900 text-white font-bold py-2 rounded-lg hover:bg-green-800 transition disabled:opacity-50"
               >
                 {guardando ? '⏳...' : modoEdicion ? '💾 Actualizar' : '➕ Agregar'}
@@ -416,21 +373,32 @@ export const GestionProductos: React.FC = () => {
                         <button
                           onClick={() => toggleDisponibilidad(producto)}
                           disabled={guardando}
-                          className="w-full text-xs font-bold py-1 px-2 rounded bg-blue-100 text-blue-700 hover:bg-blue-200 transition disabled:opacity-50"
+                          aria-label={producto.disponible
+                            ? `Marcar ${producto.nombre} como no disponible`
+                            : `Marcar ${producto.nombre} como disponible`}
+                          title={producto.disponible ? 'Marcar como no disponible' : 'Marcar como disponible'}
+                          className="min-h-11 min-w-11 w-full text-xs font-bold py-1 px-2 rounded bg-blue-100 text-blue-700 hover:bg-blue-200 transition disabled:opacity-50"
                         >
                           {producto.disponible ? '🚫' : '✓'}
                         </button>
                         <button
                           onClick={() => handleEditar(producto)}
                           disabled={guardando}
-                          className="w-full text-xs font-bold py-1 px-2 rounded bg-yellow-100 text-yellow-700 hover:bg-yellow-200 transition disabled:opacity-50"
+                          aria-label={`Editar ${producto.nombre}`}
+                          title="Editar producto"
+                          className="min-h-11 min-w-11 w-full text-xs font-bold py-1 px-2 rounded bg-yellow-100 text-yellow-700 hover:bg-yellow-200 transition disabled:opacity-50"
                         >
                           ✏️
                         </button>
                         <button
-                          onClick={() => setShowConfirmEliminar(true)}
-                          disabled={guardando}
-                          className="w-full text-xs font-bold py-1 px-2 rounded bg-red-100 text-red-700 hover:bg-red-200 transition disabled:opacity-50"
+                          onClick={() => {
+                            setProductoAEliminar(producto);
+                            setShowConfirmEliminar(true);
+                          }}
+                          disabled={guardando || !producto.disponible}
+                          aria-label={`Desactivar ${producto.nombre}`}
+                          title="Desactivar producto"
+                          className="min-h-11 min-w-11 w-full text-xs font-bold py-1 px-2 rounded bg-red-100 text-red-700 hover:bg-red-200 transition disabled:opacity-50"
                         >
                           🗑️
                         </button>
@@ -456,21 +424,25 @@ export const GestionProductos: React.FC = () => {
         mostrar={showConfirm}
         titulo="Confirmar"
         mensaje={modoEdicion ? '¿Actualizar este producto?' : '¿Agregar este producto al catálogo?'}
-        onConfirmar={() => {
-          const form = document.querySelector('form') as HTMLFormElement;
-          if (form) form.dispatchEvent(new Event('submit', { bubbles: true }));
-        }}
+        textoBtnConfirmar={modoEdicion ? 'Actualizar' : 'Agregar producto'}
+        onConfirmar={guardarProducto}
         onCancelar={() => setShowConfirm(false)}
+        cargando={guardando}
       />
 
       <ConfirmModal
         mostrar={showConfirmEliminar}
-        titulo="Eliminar Producto"
-        mensaje="¿Estás seguro de que quieres eliminar este producto? Esta acción no se puede deshacer."
-        onConfirmar={() => {
-          if (productoEditando) handleEliminar(productoEditando);
+        titulo="Desactivar producto"
+        mensaje={productoAEliminar
+          ? `¿Marcar “${productoAEliminar.nombre}” como no disponible? El producto y su historial de pedidos se conservarán.`
+          : '¿Marcar este producto como no disponible?'}
+        textoBtnConfirmar="Desactivar"
+        onConfirmar={desactivarProducto}
+        onCancelar={() => {
+          setShowConfirmEliminar(false);
+          setProductoAEliminar(null);
         }}
-        onCancelar={() => setShowConfirmEliminar(false)}
+        cargando={guardando}
       />
     </div>
   );

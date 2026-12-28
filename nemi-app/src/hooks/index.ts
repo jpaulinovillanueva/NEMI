@@ -1,47 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { supabase } from '../config/supabase';
 
 export const useAuth = () => {
-  const [usuario, setUsuario] = useState<any>(null);
+  const [usuario, setUsuario] = useState<User | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      setUsuario(session?.user || null);
-      setCargando(false);
-    };
-
-    checkAuth();
+    let active = true;
+    let authEventReceived = false;
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (_event, session) => {
+        authEventReceived = true;
+        if (!active) return;
         setUsuario(session?.user || null);
+        setError(null);
         setCargando(false);
       }
     );
 
+    const checkAuth = async () => {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (!active || authEventReceived) return;
+      if (error) {
+        console.error('Error verificando la sesión:', error);
+        setError(error.message);
+        setCargando(false);
+        return;
+      }
+      setUsuario(session?.user || null);
+      setError(null);
+      setCargando(false);
+    };
+
+    void checkAuth().catch((caught: unknown) => {
+      if (!active || authEventReceived) return;
+      console.error('Error verificando la sesión:', caught);
+      setError(caught instanceof Error ? caught.message : 'No se pudo recuperar la sesión');
+      setCargando(false);
+    });
+
     return () => {
+      active = false;
       subscription?.unsubscribe();
     };
   }, []);
 
-  return { usuario, cargando };
+  return { usuario, cargando, error };
 };
 
 export const useGeolocalizacion = () => {
   const [ubicacion, setUbicacion] = useState<{ lat: number; lng: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rastreando, setRastreando] = useState(false);
+  const watchId = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (watchId.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = null;
+    }
+  }, []);
 
   const iniciarRastreo = () => {
     if (!navigator.geolocation) {
       setError('Geolocalización no soportada en este navegador');
       return;
     }
+    if (watchId.current !== null) return detenerRastreo;
 
     setRastreando(true);
-    const watchId = navigator.geolocation.watchPosition(
+    watchId.current = navigator.geolocation.watchPosition(
       (position) => {
         setUbicacion({
           lat: position.coords.latitude,
@@ -55,13 +86,14 @@ export const useGeolocalizacion = () => {
       { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );
 
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-      setRastreando(false);
-    };
+    return detenerRastreo;
   };
 
   const detenerRastreo = () => {
+    if (watchId.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = null;
+    }
     setRastreando(false);
   };
 

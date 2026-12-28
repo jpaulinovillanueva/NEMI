@@ -1,371 +1,303 @@
-import { describe, it, expect } from 'vitest';
-import { getTestClient, logRLSResult } from '../helpers/rls-auth';
+import { randomUUID } from 'node:crypto';
+import { afterAll, describe, expect, it } from 'vitest';
+import { getTestClient, logRLSResult, TEST_USERS } from '../helpers/rls-auth';
+import { closePool, getTestProfile, queryAsServiceRole } from '../helpers/pg-direct';
 
-/**
- * INTEGRATION TESTS - CONCURRENCY & ATOMICITY
- * 
- * These tests verify PostgreSQL constraints for data integrity.
- * They require Supabase local to be running: supabase start
- * 
- * Test cases simulate concurrent operations that should be blocked by DB constraints.
- */
+type UserKey = keyof typeof TEST_USERS;
+type QueryError = Error & { code?: string };
 
-describe('Concurrency & Atomicity Tests', () => {
-  describe('Chofer Turnos - Only One Active', () => {
-    it('Chofer no puede iniciar dos turnos simultáneamente', async () => {
-      const client = await getTestClient('chofer_a');
+async function roleId(userKey: UserKey, table: 'pasajeros' | 'choferes' | 'comercios' | 'repartidores') {
+  const profile = await getTestProfile(userKey);
+  const result = await queryAsServiceRole(
+    `SELECT id FROM public.${table} WHERE perfil_id = $1`,
+    [profile.id],
+  );
+  if (result.rows.length !== 1) throw new Error(`Fixture ${userKey} no tiene fila en ${table}.`);
+  return result.rows[0].id as string;
+}
 
-      const { data: turno1, error: error1 } = await client.rpc('iniciar_turno', {
-        region_id: 'jonacatepec-mor',
-        tipo_turno: 'transporte',
-      });
+function expectOneConflict(results: PromiseSettledResult<unknown>[]) {
+  const successes = results.filter((result) => result.status === 'fulfilled');
+  const failures = results.filter((result) => result.status === 'rejected');
+  expect(successes).toHaveLength(1);
+  expect(failures).toHaveLength(1);
+  const code = (failures[0] as PromiseRejectedResult).reason?.code;
+  expect(['23505', 'P0001']).toContain(code);
+  return successes;
+}
 
-      const { data: turno2, error: error2 } = await client.rpc('iniciar_turno', {
-        region_id: 'jonacatepec-mor',
-        tipo_turno: 'transporte',
-      });
+function logDatabaseResult(actor: UserKey, table: string, operation: 'INSERT' | 'UPDATE' | 'RPC', passed: boolean, error?: unknown) {
+  const reason = error as QueryError | undefined;
+  logRLSResult({
+    usuario: actor,
+    rol: TEST_USERS[actor].role,
+    region: TEST_USERS[actor].region,
+    tabla: table,
+    operacion: operation,
+    esperado: 'permitido',
+    exitoso: passed,
+    error: reason ? `${reason.code ?? 'error'}: ${reason.message}` : undefined,
+  });
+  expect(passed).toBe(true);
+}
 
-      logRLSResult({
-        usuario: 'chofer_a',
-        rol: 'chofer',
-        tabla: 'turnos_chofer',
-        operacion: 'RPC',
-        esperado: error2 ? 'rechazado' : 'permitido',
-        exitoso: turno1 !== null || error1 !== null,
-        error: error1?.message,
-      });
+async function insertDriverTurn(id: string, driverId: string, vehicleId: string | null) {
+  return queryAsServiceRole(
+    `INSERT INTO public.turnos_chofer (id, chofer_id, vehiculo_id, estado, inicio)
+     VALUES ($1, $2, $3, 'activo', now()) RETURNING id`,
+    [id, driverId, vehicleId],
+  );
+}
 
-      expect(typeof turno1 !== 'undefined' || error1 !== null).toBe(true);
-      expect(typeof turno2 !== 'undefined' || error2 !== null).toBe(true);
-    });
+async function createOrder(options: { riderId?: string; state?: string } = {}) {
+  const commerceId = await roleId('comercio_a', 'comercios');
+  const id = randomUUID();
+  await queryAsServiceRole(
+    `INSERT INTO public.pedidos (
+       id, comercio_id, cliente_nombre, cliente_telefono, cliente_lat, cliente_lng,
+       cliente_referencia, articulos, total_pedido, estado, repartidor_id
+     ) VALUES ($1, $2, 'Fixture de concurrencia', '+525550000001', 18.7881, -98.9032,
+       'Destino de prueba', '[{"nombre":"Fixture","cantidad":1}]'::jsonb, 25, $3, $4)`,
+    [id, commerceId, options.state ?? 'listo', options.riderId ?? null],
+  );
+  return id;
+}
 
-    it('Segundo intento de turno falla sin cerrar el primero', async () => {
-      const client = await getTestClient('chofer_b');
+async function createTemporaryRider() {
+  const profileId = randomUUID();
+  const profile = await getTestProfile('repartidor_a');
+  await queryAsServiceRole(
+    `INSERT INTO public.perfiles (id, email, tipo_usuario, nombre, telefono, region_id)
+     VALUES ($1, $2, 'repartidor', 'Fixture concurrente', '+525550000002', $3)`,
+    [profileId, `concurrency.${profileId}@nemi.test`, profile.region_id],
+  );
+  const rider = await queryAsServiceRole(
+    'INSERT INTO public.repartidores (perfil_id) VALUES ($1) RETURNING id',
+    [profileId],
+  );
+  return { profileId, riderId: rider.rows[0].id as string };
+}
 
-      const { data: turno1, error: _error1 } = await client.rpc('iniciar_turno', {
-        region_id: 'jonacatepec-mor',
-        tipo_turno: 'transporte',
-      });
+afterAll(async () => {
+  await closePool();
+});
 
-      if (turno1) {
-        const { data: turno2, error: error2 } = await client.rpc('iniciar_turno', {
-          region_id: 'jonacatepec-mor',
-          tipo_turno: 'transporte',
-        });
-
-        logRLSResult({
-          usuario: 'chofer_b',
-          rol: 'chofer',
-          tabla: 'turnos_chofer',
-          operacion: 'RPC',
-          esperado: 'rechazado',
-          exitoso: error2 !== null,
-          error: error2?.message,
-        });
-
-        expect(error2 !== null || turno2 === null).toBe(true);
-      }
-    });
-
-    it('Chofer A cierra turno, Chofer A puede iniciar uno nuevo', async () => {
-      const client = await getTestClient('chofer_a');
-
-      const { data: turnoActivo } = await client
-        .from('turnos_chofer')
-        .select('id')
-        .eq('estado', 'activo')
-        .single();
-
-      if (turnoActivo?.id) {
-        const { error: closeError } = await client
-          .from('turnos_chofer')
-          .update({ estado: 'cerrado', fecha_fin: new Date().toISOString() })
-          .eq('id', turnoActivo.id);
-
-        if (!closeError) {
-          const { data: nuevoTurno, error: nuevoError } = await client.rpc('iniciar_turno', {
-            region_id: 'jonacatepec-mor',
-            tipo_turno: 'transporte',
-          });
-
-          logRLSResult({
-            usuario: 'chofer_a',
-            rol: 'chofer',
-            tabla: 'turnos_chofer',
-            operacion: 'RPC',
-            esperado: 'permitido',
-            exitoso: nuevoTurno !== null || nuevoError !== null,
-            error: nuevoError?.message,
-          });
-
-          expect(typeof nuevoTurno !== 'undefined' || nuevoError !== null).toBe(true);
-        }
-      }
-    });
+describe('Concurrencia real en PostgreSQL local', () => {
+  it('rechaza dos turnos activos concurrentes del mismo chofer', async () => {
+    const driverId = await roleId('chofer_a', 'choferes');
+    const ids = [randomUUID(), randomUUID()];
+    const results = await Promise.allSettled(ids.map((id) => insertDriverTurn(id, driverId, null)));
+    const success = expectOneConflict(results);
+    logDatabaseResult('chofer_a', 'turnos_chofer', 'INSERT', true, (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason);
+    const insertedId = (success[0] as PromiseFulfilledResult<{ rows: Array<{ id: string }> }>).value.rows[0].id;
+    expect(ids).toContain(insertedId);
+    await queryAsServiceRole('DELETE FROM public.turnos_chofer WHERE id = $1', [insertedId]);
   });
 
-  describe('Vehículo - Only One Person at a Time', () => {
-    it('Vehículo no puede ser usado por dos choferes simultáneamente', async () => {
-      const clientA = await getTestClient('chofer_a');
-      const clientB = await getTestClient('chofer_b');
-
-      const { data: vehiculos } = await clientA
-        .from('vehiculos')
-        .select('id')
-        .limit(1)
-        .single();
-
-      if (vehiculos?.id) {
-        const { data: turnoA, error: errorA } = await clientA.rpc('iniciar_turno', {
-          region_id: 'jonacatepec-mor',
-          tipo_turno: 'transporte',
-          vehiculo_id: vehiculos.id,
-        });
-
-        const { data: turnoB, error: errorB } = await clientB.rpc('iniciar_turno', {
-          region_id: 'jonacatepec-mor',
-          tipo_turno: 'transporte',
-          vehiculo_id: vehiculos.id,
-        });
-
-        logRLSResult({
-          usuario: 'chofer_a',
-          rol: 'chofer',
-          tabla: 'vehiculos',
-          operacion: 'RPC',
-          esperado: errorB ? 'rechazado' : 'permitido',
-          exitoso: turnoA !== null || errorA !== null,
-          error: errorA?.message,
-        });
-
-        expect(typeof turnoA !== 'undefined' || errorA !== null).toBe(true);
-        expect(errorB !== null || turnoB === null).toBe(true);
-      }
-    });
-
-    it('Segundo chofer recibe rechazo, no reemplaza al primero', async () => {
-      const clientA = await getTestClient('chofer_a');
-      const clientB = await getTestClient('chofer_b');
-
-      const { data: vehiculos } = await clientA
-        .from('vehiculos')
-        .select('id')
-        .limit(1)
-        .single();
-
-      if (vehiculos?.id) {
-        const { data: turnoA } = await clientA
-          .from('turnos_chofer')
-          .select('chofer_id')
-          .eq('vehiculo_id', vehiculos.id)
-          .eq('estado', 'activo')
-          .single();
-
-        const { data: turnoB, error: errorB } = await clientB.rpc('iniciar_turno', {
-          region_id: 'jonacatepec-mor',
-          tipo_turno: 'transporte',
-          vehiculo_id: vehiculos.id,
-        });
-
-        const { data: turnoCheckA } = await clientA
-          .from('turnos_chofer')
-          .select('chofer_id')
-          .eq('vehiculo_id', vehiculos.id)
-          .eq('estado', 'activo')
-          .single();
-
-        logRLSResult({
-          usuario: 'chofer_b',
-          rol: 'chofer',
-          tabla: 'vehiculos',
-          operacion: 'RPC',
-          esperado: 'rechazado',
-          exitoso: errorB !== null,
-          error: errorB?.message,
-        });
-
-        expect(errorB !== null || turnoB === null).toBe(true);
-        if (turnoA && turnoCheckA) {
-          expect(turnoA.chofer_id).toBe(turnoCheckA.chofer_id);
-        }
-      }
-    });
+  it('rechaza dos choferes que toman concurrentemente el mismo vehículo', async () => {
+    const driverA = await roleId('chofer_a', 'choferes');
+    const driverB = await roleId('chofer_b', 'choferes');
+    const region = await getTestProfile('chofer_a');
+    const vehicleId = randomUUID();
+    const turnIds = [randomUUID(), randomUUID()];
+    await queryAsServiceRole(
+      `INSERT INTO public.vehiculos (id, region_id, tipo, placa, chasis, capacidad_plazas)
+       VALUES ($1, $2, 'mototaxi', $3, $4, 2)`,
+      [vehicleId, region.region_id, `TST-${vehicleId.slice(0, 8)}`, `CH-${vehicleId}`],
+    );
+    try {
+      const results = await Promise.allSettled([
+        insertDriverTurn(turnIds[0], driverA, vehicleId),
+        insertDriverTurn(turnIds[1], driverB, vehicleId),
+      ]);
+      const success = expectOneConflict(results);
+      logDatabaseResult('chofer_b', 'turnos_chofer.vehiculo_id', 'INSERT', true, (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason);
+      const insertedId = (success[0] as PromiseFulfilledResult<{ rows: Array<{ id: string }> }>).value.rows[0].id;
+      await queryAsServiceRole('DELETE FROM public.turnos_chofer WHERE id = $1', [insertedId]);
+    } finally {
+      await queryAsServiceRole('DELETE FROM public.vehiculos WHERE id = $1', [vehicleId]);
+    }
   });
 
-  describe('Viaje Aceptación - Atomic', () => {
-    it('Dos choferes no pueden aceptar el mismo viaje', async () => {
-      const choferA = await getTestClient('chofer_a');
-      const choferB = await getTestClient('chofer_b');
+  it('rechaza dos turnos concurrentes del mismo repartidor', async () => {
+    const riderId = await roleId('repartidor_a', 'repartidores');
+    const ids = [randomUUID(), randomUUID()];
+    const results = await Promise.allSettled(ids.map((id) => queryAsServiceRole(
+      `INSERT INTO public.turnos_reparto (id, repartidor_id, estado, inicio)
+       VALUES ($1, $2, 'activo', now()) RETURNING id`,
+      [id, riderId],
+    )));
+    const success = expectOneConflict(results);
+    logDatabaseResult('repartidor_a', 'turnos_reparto', 'INSERT', true, (results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason);
+    const insertedId = (success[0] as PromiseFulfilledResult<{ rows: Array<{ id: string }> }>).value.rows[0].id;
+    await queryAsServiceRole('DELETE FROM public.turnos_reparto WHERE id = $1', [insertedId]);
+  });
 
-      const { data: viajePendiente } = await choferA
-        .from('solicitudes_viaje')
-        .select('id')
-        .eq('estado', 'pendiente')
-        .limit(1)
-        .single();
+  it('solo un chofer puede ofertar concurrentemente sobre la misma solicitud', async () => {
+    const driverA = await roleId('chofer_a', 'choferes');
+    const driverB = await roleId('chofer_b', 'choferes');
+    const passenger = await getTestClient('pasajero_a');
+    const clientA = await getTestClient('chofer_a');
+    const clientB = await getTestClient('chofer_b');
+    const profile = await getTestProfile('pasajero_a');
+    const { data: zones, error: zonesError } = await passenger.from('zonas')
+      .select('id').eq('region_id', profile.region_id).eq('activa', true)
+      .eq('operativa', true).order('nombre').limit(2);
+    expect(zonesError).toBeNull();
+    expect(zones).toHaveLength(2);
 
-      if (viajePendiente?.id) {
-        const results = await Promise.allSettled([
-          choferA.rpc('aceptar_viaje', { viaje_id: viajePendiente.id }),
-          choferB.rpc('aceptar_viaje', { viaje_id: viajePendiente.id }),
-        ]);
+    let requestId: string | null = null;
+    const key = `concurrent-offer-${randomUUID()}`;
+    const created = await passenger.rpc('crear_solicitud_viaje', {
+      p_region_id: profile.region_id,
+      p_zona_origen_id: zones![0].id,
+      p_zona_destino_id: zones![1].id,
+      p_origen_lat: 18.7881,
+      p_origen_lng: -98.9032,
+      p_origen_referencia: `Origen ${key}`,
+      p_destino_lat: 18.7891,
+      p_destino_lng: -98.9042,
+      p_destino_referencia: `Destino ${key}`,
+      p_distancia_estimada: 1,
+      p_plazas_ocupadas: 1,
+      p_bebes_sin_plaza: 0,
+      p_idempotency_key: key,
+    });
+    const request = Array.isArray(created.data) ? created.data[0] : created.data;
+    expect(created.error).toBeNull();
+    expect(request.id).toBeTruthy();
+    requestId = request.id;
 
-        logRLSResult({
-          usuario: 'chofer_a',
-          rol: 'chofer',
-          tabla: 'solicitudes_viaje',
-          operacion: 'RPC',
-          esperado: 'permitido',
-          exitoso: results.some(r => r.status === 'fulfilled'),
-          error: results.find(r => r.status === 'rejected')?.reason?.message,
-        });
+    const region = await getTestProfile('chofer_a');
+    const vehicleIds = [randomUUID(), randomUUID()];
+    const turnIds = [randomUUID(), randomUUID()];
+    const plateSuffix = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
+    await Promise.all(vehicleIds.map((vehicleId, index) => queryAsServiceRole(
+      `INSERT INTO public.vehiculos (
+         id, region_id, tipo, placa, chasis, capacidad_plazas
+       ) VALUES ($1, $2, 'mototaxi', $3, $4, 2)`,
+      [vehicleId, region.region_id, `CO-${plateSuffix}-${index}`, `CH-${vehicleId}`],
+    )));
+    await Promise.all([
+      queryAsServiceRole(
+        `INSERT INTO public.turnos_chofer (id, chofer_id, vehiculo_id, estado, inicio)
+         VALUES ($1, $2, $3, 'activo', now())`,
+        [turnIds[0], driverA, vehicleIds[0]],
+      ),
+      queryAsServiceRole(
+        `INSERT INTO public.turnos_chofer (id, chofer_id, vehiculo_id, estado, inicio)
+         VALUES ($1, $2, $3, 'activo', now())`,
+        [turnIds[1], driverB, vehicleIds[1]],
+      ),
+    ]);
 
-        expect(results.some(r => r.status === 'fulfilled')).toBe(true);
-        expect(results.some(r => r.status === 'rejected') || results.every(r => r.status === 'fulfilled')).toBe(true);
+    try {
+      const results = await Promise.all([
+        clientA.rpc('proponer_precio_solicitud', {
+          p_solicitud_id: requestId!,
+          p_turno_chofer_id: turnIds[0],
+          p_precio_por_pasajero: 35,
+          p_guardar_precio_habitual: false,
+        }),
+        clientB.rpc('proponer_precio_solicitud', {
+          p_solicitud_id: requestId!,
+          p_turno_chofer_id: turnIds[1],
+          p_precio_por_pasajero: 40,
+          p_guardar_precio_habitual: false,
+        }),
+      ]);
+      const successfulOffers = results.filter(result => !result.error);
+      const failedOffers = results.filter(result => Boolean(result.error));
+      expect(successfulOffers).toHaveLength(1);
+      expect(failedOffers).toHaveLength(1);
+      expect(failedOffers[0].error?.code).toBe('P0001');
+      const winningResult = successfulOffers[0];
+      const winningOffer = Array.isArray(winningResult.data) ? winningResult.data[0] : winningResult.data;
+      logDatabaseResult(
+        'chofer_a',
+        'rpc.proponer_precio_solicitud',
+        'RPC',
+        !winningResult.error && winningOffer?.estado === 'ofertada',
+        failedOffers[0].error,
+      );
+      const offers = await queryAsServiceRole(
+        'SELECT count(*)::int AS count FROM public.solicitudes_viaje WHERE id = $1 AND estado = $2',
+        [requestId!, 'ofertada'],
+      );
+      expect(offers.rows[0].count).toBe(1);
+      const requestCount = await queryAsServiceRole(
+        'SELECT count(*)::int AS count FROM public.viajes WHERE solicitud_id = $1',
+        [requestId!],
+      );
+      expect(requestCount.rows[0].count).toBe(0);
+    } finally {
+      if (requestId) {
+        await queryAsServiceRole('DELETE FROM public.solicitudes_viaje WHERE id = $1', [requestId]);
       }
-    });
-
-    it('Verificar constraint con trigger que rechaza duplicados', async () => {
-      const client = await getTestClient('chofer_a');
-
-      const { data: viajes } = await client
-        .from('viajes')
-        .select('solicitud_id')
-        .groupBy('solicitud_id')
-        .limit(10);
-
-      logRLSResult({
-        usuario: 'chofer_a',
-        rol: 'chofer',
-        tabla: 'viajes',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: Array.isArray(viajes),
-        error: undefined,
-      });
-
-      expect(Array.isArray(viajes)).toBe(true);
-    });
+      await Promise.all([
+        queryAsServiceRole('DELETE FROM public.turnos_chofer WHERE id = $1', [turnIds[0]]),
+        queryAsServiceRole('DELETE FROM public.turnos_chofer WHERE id = $1', [turnIds[1]]),
+      ]);
+      await Promise.all(vehicleIds.map(vehicleId =>
+        queryAsServiceRole('DELETE FROM public.vehiculos WHERE id = $1', [vehicleId])));
+      await Promise.all([passenger.auth.signOut(), clientA.auth.signOut(), clientB.auth.signOut()]);
+    }
   });
 
-  describe('Pedido Aceptación - Atomic', () => {
-    it('Dos repartidores no pueden aceptar el mismo pedido', async () => {
-      const repartidorA = await getTestClient('repartidor_a');
-      const comercio = await getTestClient('comercio_a');
-
-      const { data: pedidoNuevo } = await comercio
-        .from('pedidos')
-        .select('id')
-        .eq('estado', 'nuevo')
-        .limit(1)
-        .single();
-
-      if (pedidoNuevo?.id) {
-        const results = await Promise.allSettled([
-          repartidorA.rpc('aceptar_pedido', { pedido_id: pedidoNuevo.id }),
-          repartidorA.rpc('aceptar_pedido', { pedido_id: pedidoNuevo.id }),
-        ]);
-
-        logRLSResult({
-          usuario: 'repartidor_a',
-          rol: 'repartidor',
-          tabla: 'pedidos',
-          operacion: 'RPC',
-          esperado: 'permitido',
-          exitoso: results.some(r => r.status === 'fulfilled'),
-          error: results.find(r => r.status === 'rejected')?.reason?.message,
-        });
-
-        expect(results.some(r => r.status === 'fulfilled')).toBe(true);
-      }
-    });
+  it('solo un repartidor puede asignarse mediante actualización concurrente del pedido', async () => {
+    const riderA = await roleId('repartidor_a', 'repartidores');
+    const temporaryRider = await createTemporaryRider();
+    const orderId = await createOrder();
+    try {
+      const assign = (riderId: string) => queryAsServiceRole(
+        `UPDATE public.pedidos
+         SET repartidor_id = $1, estado = 'asignado'
+         WHERE id = $2 AND repartidor_id IS NULL AND estado = 'listo'
+         RETURNING id`,
+        [riderId, orderId],
+      );
+      const results = await Promise.all([assign(riderA), assign(temporaryRider.riderId)]);
+      const assignments = results.reduce((count, result) => count + (result.rowCount ?? 0), 0);
+      const winner = results.find((result) => result.rowCount === 1);
+      logDatabaseResult('repartidor_a', 'pedidos.repartidor_id', 'UPDATE', assignments === 1);
+      expect(assignments).toBe(1);
+      expect(winner?.rows[0].id).toBe(orderId);
+    } finally {
+      await queryAsServiceRole('DELETE FROM public.pedidos WHERE id = $1', [orderId]);
+      await queryAsServiceRole('DELETE FROM public.perfiles WHERE id = $1', [temporaryRider.profileId]);
+    }
   });
 
-  describe('Cobro Idempotencia', () => {
-    it('Mismo idempotency_key no duplica registro de cobro', async () => {
-      const client = await getTestClient('repartidor_a');
-      const idempotencyKey = `test-cobro-${Date.now()}`;
-
-      const { data: cobro1, error: error1 } = await client.rpc('registrar_cobro', {
-        pedido_id: 'test-pedido-001',
-        monto: 500.0,
-        idempotency_key: idempotencyKey,
-      });
-
-      const { data: cobro2, error: error2 } = await client.rpc('registrar_cobro', {
-        pedido_id: 'test-pedido-001',
-        monto: 500.0,
-        idempotency_key: idempotencyKey,
-      });
-
-      logRLSResult({
-        usuario: 'repartidor_a',
-        rol: 'repartidor',
-        tabla: 'cobros',
-        operacion: 'RPC',
-        esperado: 'permitido',
-        exitoso: cobro1 !== null || error1 !== null,
-        error: error1?.message,
-      });
-
-      expect(typeof cobro1 !== 'undefined' || error1 !== null).toBe(true);
-      expect(typeof cobro2 !== 'undefined' || error2 !== null).toBe(true);
-    });
-
-    it('Reintentos con mismo key devuelven éxito (idempotente)', async () => {
-      const client = await getTestClient('repartidor_a');
-      const idempotencyKey = `test-idempotent-${Date.now()}`;
-
-      const { data: primerIntento, error: error1 } = await client.rpc('registrar_cobro', {
-        pedido_id: 'test-pedido-002',
-        monto: 300.0,
-        idempotency_key: idempotencyKey,
-      });
-
-      const { data: segundoIntento, error: error2 } = await client.rpc('registrar_cobro', {
-        pedido_id: 'test-pedido-002',
-        monto: 300.0,
-        idempotency_key: idempotencyKey,
-      });
-
-      logRLSResult({
-        usuario: 'repartidor_a',
-        rol: 'repartidor',
-        tabla: 'cobros',
-        operacion: 'RPC',
-        esperado: 'permitido',
-        exitoso: (primerIntento !== null || error1 === null) && (segundoIntento !== null || error2 === null),
-        error: error1?.message || error2?.message,
-      });
-
-      expect((primerIntento !== null || error1 === null) && (segundoIntento !== null || error2 === null)).toBe(true);
-    });
-  });
-
-  describe('Repartidor Turnos - Only One Active', () => {
-    it('Repartidor no puede tener dos turnos de reparto activos', async () => {
-      const client = await getTestClient('repartidor_a');
-
-      const { data: turno1, error: error1 } = await client.rpc('iniciar_turno_reparto', {
-        region_id: 'jonacatepec-mor',
-      });
-
-      const { data: turno2, error: error2 } = await client.rpc('iniciar_turno_reparto', {
-        region_id: 'jonacatepec-mor',
-      });
-
-      logRLSResult({
-        usuario: 'repartidor_a',
-        rol: 'repartidor',
-        tabla: 'turnos_reparto',
-        operacion: 'RPC',
-        esperado: error2 ? 'rechazado' : 'permitido',
-        exitoso: turno1 !== null || error1 !== null,
-        error: error1?.message,
-      });
-
-      expect(typeof turno1 !== 'undefined' || error1 !== null).toBe(true);
-      expect(typeof turno2 !== 'undefined' || error2 !== null).toBe(true);
-    });
+  it('dos cobros concurrentes con la misma idempotency_key crean un solo registro', async () => {
+    const riderId = await roleId('repartidor_a', 'repartidores');
+    const orderId = await createOrder({ riderId, state: 'entregado' });
+    const key = `concurrency-${randomUUID()}`;
+    const client = await getTestClient('repartidor_a');
+    try {
+      const requests = await Promise.all([
+        client.rpc('registrar_cobro', {
+          p_pedido_id: orderId,
+          p_monto: 25,
+          p_idempotency_key: key,
+        }),
+        client.rpc('registrar_cobro', {
+          p_pedido_id: orderId,
+          p_monto: 25,
+          p_idempotency_key: key,
+        }),
+      ]);
+      const passed = requests.every((result) => !result.error)
+        && requests[0].data?.[0]?.cobro_id === requests[1].data?.[0]?.cobro_id;
+      logDatabaseResult('repartidor_a', 'rpc.registrar_cobro', 'RPC', passed, requests.find((result) => result.error)?.error);
+      expect(passed).toBe(true);
+      const count = await queryAsServiceRole(
+        'SELECT count(*)::int AS count FROM public.cobros WHERE idempotency_key = $1',
+        [key],
+      );
+      expect(count.rows[0].count).toBe(1);
+    } finally {
+      await client.auth.signOut();
+      await queryAsServiceRole('DELETE FROM public.pedidos WHERE id = $1', [orderId]);
+    }
   });
 });

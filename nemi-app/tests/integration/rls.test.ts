@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { getTestClient, logRLSResult } from '../helpers/rls-auth';
+import { getAnonTestClient, getTestClient, logRLSResult } from '../helpers/rls-auth';
+import { queryAsServiceRole } from '../helpers/pg-direct';
 
 /**
  * INTEGRATION TESTS - RLS POLICIES
@@ -21,11 +22,11 @@ describe('RLS Policies - Integration Tests', () => {
 
       const { data: viajesA, error: errorA } = await clientA
         .from('viajes')
-        .select('id, usuario_id');
+        .select('id, pasajero_id');
       
       const { data: viajesB, error: errorB } = await clientB
         .from('viajes')
-        .select('id, usuario_id');
+        .select('id, pasajero_id');
 
       logRLSResult({
         usuario: 'pasajero_a',
@@ -61,10 +62,11 @@ describe('RLS Policies - Integration Tests', () => {
         .single();
 
       if (viajesB?.id) {
-        const { error } = await clientA
+        const { data, error } = await clientA
           .from('viajes')
           .update({ estado: 'cancelado' })
-          .eq('id', viajesB.id);
+          .eq('id', viajesB.id)
+          .select('id');
 
         logRLSResult({
           usuario: 'pasajero_a',
@@ -72,11 +74,11 @@ describe('RLS Policies - Integration Tests', () => {
           tabla: 'viajes',
           operacion: 'UPDATE',
           esperado: 'rechazado',
-          exitoso: error !== null,
+          exitoso: Boolean(error) || data?.length === 0,
           error: error?.message,
         });
 
-        expect(error).not.toBeNull();
+        expect(Boolean(error) || data?.length === 0).toBe(true);
       }
     });
 
@@ -168,22 +170,22 @@ describe('RLS Policies - Integration Tests', () => {
   });
 
   describe('Comercio Data Isolation', () => {
-    it('Comercio A no puede ver productos de Comercio B', async () => {
+    it('Comercio A no puede ver pedidos de Comercio B', async () => {
       const clientA = await getTestClient('comercio_a');
       const clientB = await getTestClient('comercio_b');
 
       const { data: productosA, error: errorA } = await clientA
-        .from('productos')
+        .from('pedidos')
         .select('id, comercio_id');
 
       const { data: productosB, error: errorB } = await clientB
-        .from('productos')
+        .from('pedidos')
         .select('id, comercio_id');
 
       logRLSResult({
         usuario: 'comercio_a',
         rol: 'comercio',
-        tabla: 'productos',
+        tabla: 'pedidos',
         operacion: 'SELECT',
         esperado: 'permitido',
         exitoso: !errorA && Array.isArray(productosA),
@@ -268,15 +270,19 @@ describe('RLS Policies - Integration Tests', () => {
       const { data: pedidos } = await clientComercio
         .from('pedidos')
         .select('id')
-        .eq('estado', 'nuevo')
+        .eq('estado', 'pendiente')
         .limit(1)
         .single();
 
       if (pedidos?.id) {
-        const { error } = await clientA
+        const delivery = await clientA.from('repartidores').select('id')
+          .eq('perfil_id', (await clientA.auth.getUser()).data.user?.id).single();
+        expect(delivery.error).toBeNull();
+        const { data, error } = await clientA
           .from('pedidos')
-          .update({ repartidor_id: 'test-repartidor-a', estado: 'asignado' })
-          .eq('id', pedidos.id);
+          .update({ repartidor_id: delivery.data.id, estado: 'asignado' })
+          .eq('id', pedidos.id)
+          .select('id');
 
         logRLSResult({
           usuario: 'repartidor_a',
@@ -284,11 +290,11 @@ describe('RLS Policies - Integration Tests', () => {
           tabla: 'pedidos',
           operacion: 'UPDATE',
           esperado: error ? 'rechazado' : 'permitido',
-          exitoso: true,
+          exitoso: Boolean(error) || data?.length === 0,
           error: error?.message,
         });
 
-        expect(typeof error !== 'undefined').toBe(true);
+        expect(Boolean(error) || data?.length === 0).toBe(true);
       }
     });
   });
@@ -318,13 +324,14 @@ describe('RLS Policies - Integration Tests', () => {
       const clientA = await getTestClient('pasajero_a');
       const clientB = await getTestClient('pasajero_b');
 
-      const { data: _listA, error: errorA } = await clientA.storage
-        .from('fotos-perfil')
-        .list('other-user', { limit: 10 });
-
-      const { data: _listB, error: errorB } = await clientB.storage
-        .from('fotos-perfil')
-        .list('other-user', { limit: 10 });
+      const userB = await clientB.auth.getUser();
+      expect(userB.error).toBeNull();
+      const path = `${userB.data.user.id}/cross-user-${Date.now()}.txt`;
+      const upload = await clientB.storage.from('fotos-perfil')
+        .upload(path, new Blob(['private profile fixture']), { upsert: true });
+      expect(upload.error).toBeNull();
+      const { data: otherData, error: errorA } = await clientA.storage.from('fotos-perfil').download(path);
+      await clientB.storage.from('fotos-perfil').remove([path]);
 
       logRLSResult({
         usuario: 'pasajero_a',
@@ -332,21 +339,134 @@ describe('RLS Policies - Integration Tests', () => {
         tabla: 'storage.fotos-perfil',
         operacion: 'SELECT',
         esperado: 'rechazado',
-        exitoso: errorA !== null || errorB !== null,
-        error: errorA?.message || errorB?.message,
+        exitoso: Boolean(errorA) || otherData === null,
+        error: errorA?.message,
       });
 
-      expect(errorA !== null || errorB !== null).toBe(true);
+      expect(Boolean(errorA) || otherData === null).toBe(true);
+    });
+  });
+
+  describe('Soporte Regional Isolation', () => {
+    it('limita incidencias por región y no permite falsificar la región al reportar', async () => {
+      const supportJona = await getTestClient('soporte_jonacatepec');
+      const supportTepoztlan = await getTestClient('soporte_tepoztlan');
+      const descriptionJona = 'NEMI Auth regional fixture Jonacatepec';
+      const descriptionTepoztlan = 'NEMI Auth regional fixture Tepoztlán';
+      const [
+        jonaOwn,
+        jonaForeign,
+        tepoztlanOwn,
+        tepoztlanForeign,
+      ] = await Promise.all([
+        supportJona.from('incidencias').select('id, region_id')
+          .eq('descripcion', descriptionJona),
+        supportJona.from('incidencias').select('id')
+          .eq('descripcion', descriptionTepoztlan),
+        supportTepoztlan.from('incidencias').select('id, region_id')
+          .eq('descripcion', descriptionTepoztlan),
+        supportTepoztlan.from('incidencias').select('id')
+          .eq('descripcion', descriptionJona),
+      ]);
+
+      logRLSResult({
+        usuario: 'soporte_jonacatepec',
+        rol: 'soporte',
+        region: 'Jonacatepec',
+        tabla: 'incidencias',
+        operacion: 'SELECT',
+        esperado: 'permitido',
+        exitoso: !jonaOwn.error && jonaOwn.data.some(row => row.region_id),
+        status: jonaOwn.status,
+        error: jonaOwn.error?.message,
+      });
+      logRLSResult({
+        usuario: 'soporte_jonacatepec',
+        rol: 'soporte',
+        region: 'Jonacatepec',
+        tabla: 'incidencias de Tepoztlán',
+        operacion: 'SELECT',
+        esperado: 'rechazado',
+        exitoso: !jonaForeign.error && jonaForeign.data.length === 0,
+        status: jonaForeign.status,
+        error: jonaForeign.error?.message,
+      });
+      logRLSResult({
+        usuario: 'soporte_tepoztlan',
+        rol: 'soporte',
+        region: 'Tepoztlán',
+        tabla: 'incidencias',
+        operacion: 'SELECT',
+        esperado: 'permitido',
+        exitoso: !tepoztlanOwn.error && tepoztlanOwn.data.some(row => row.region_id),
+        status: tepoztlanOwn.status,
+        error: tepoztlanOwn.error?.message,
+      });
+      logRLSResult({
+        usuario: 'soporte_tepoztlan',
+        rol: 'soporte',
+        region: 'Tepoztlán',
+        tabla: 'incidencias de Jonacatepec',
+        operacion: 'SELECT',
+        esperado: 'rechazado',
+        exitoso: !tepoztlanForeign.error && tepoztlanForeign.data.length === 0,
+        status: tepoztlanForeign.status,
+        error: tepoztlanForeign.error?.message,
+      });
+
+      expect(jonaOwn.error).toBeNull();
+      expect(jonaOwn.data).toHaveLength(1);
+      expect(jonaForeign.error).toBeNull();
+      expect(jonaForeign.data).toHaveLength(0);
+      expect(tepoztlanOwn.error).toBeNull();
+      expect(tepoztlanOwn.data).toHaveLength(1);
+      expect(tepoztlanForeign.error).toBeNull();
+      expect(tepoztlanForeign.data).toHaveLength(0);
+
+      const passenger = await getTestClient('pasajero_a');
+      const { data: user } = await passenger.auth.getUser();
+      const tepoztlanPassenger = await getTestClient('pasajero_b');
+      const { data: tepoztlanUser } = await tepoztlanPassenger.auth.getUser();
+      const { data: tepoztlanProfile, error: tepoztlanProfileError } = await tepoztlanPassenger
+        .from('perfiles').select('region_id').eq('id', tepoztlanUser.user?.id).single();
+      if (tepoztlanProfileError || !user.user || !tepoztlanProfile) {
+        throw new Error(`No se pudo preparar la región de prueba: ${tepoztlanProfileError?.message ?? 'usuario ausente'}`);
+      }
+      const regionTepoztlan = { id: tepoztlanProfile.region_id };
+
+      const description = `Prueba región falsificada ${Date.now()}`;
+      const inserted = await passenger.from('incidencias').insert({
+        tipo: 'otro',
+        origen_id: user.user.id,
+        origen_tipo: 'pasajero',
+        descripcion: description,
+        urgencia: 'baja',
+        estado: 'abierta',
+        region_id: regionTepoztlan.id,
+      }).select('id, region_id').single();
+
+      logRLSResult({
+        usuario: 'pasajero_a',
+        rol: 'pasajero',
+        region: 'Jonacatepec',
+        tabla: 'incidencias.region_id',
+        operacion: 'INSERT',
+        esperado: 'permitido',
+        exitoso: !inserted.error && inserted.data?.region_id !== regionTepoztlan.id,
+        status: inserted.status,
+        error: inserted.error?.message,
+      });
+      expect(inserted.error).toBeNull();
+      expect(inserted.data.region_id).not.toBe(regionTepoztlan.id);
+
+      await queryAsServiceRole('DELETE FROM public.incidencias WHERE id = $1', [inserted.data.id]);
+      await Promise.all([passenger.auth.signOut(), tepoztlanPassenger.auth.signOut()]);
     });
   });
 
   describe('Anonymous User Restrictions', () => {
     it('anon role no puede acceder a datos privados', async () => {
-      const { createClient } = await import('@supabase/supabase-js');
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || 'http://localhost:54321';
-      const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY || '';
-
-      const anonClient = createClient(supabaseUrl, supabaseKey);
+      const anonClient = getAnonTestClient();
 
       const { data, error } = await anonClient
         .from('viajes')
@@ -367,11 +487,7 @@ describe('RLS Policies - Integration Tests', () => {
     });
 
     it('anon no puede usar Storage privado', async () => {
-      const { createClient } = await import('@supabase/supabase-js');
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || 'http://localhost:54321';
-      const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY || '';
-
-      const anonClient = createClient(supabaseUrl, supabaseKey);
+      const anonClient = getAnonTestClient();
 
       const { data, error } = await anonClient.storage
         .from('fotos-perfil')
@@ -415,31 +531,44 @@ describe('RLS Policies - Integration Tests', () => {
 
     it('Solo admin puede actualizar estado de incidencia', async () => {
       const client = await getTestClient('pasajero_a');
+      const { data: authData, error: authError } = await client.auth.getUser();
+      if (authError || !authData.user) {
+        throw new Error(`No se pudo identificar al pasajero autenticado: ${authError?.message ?? 'usuario ausente'}`);
+      }
 
-      const { data: incidencias } = await client
+      const { data: incidencia, error: selectError } = await client
         .from('incidencias')
-        .select('id')
+        .select('id, estado')
+        .eq('origen_id', authData.user.id)
         .limit(1)
         .single();
+      if (selectError || !incidencia) throw new Error(`No se encontró la incidencia propia: ${selectError?.message ?? 'sin fila'}`);
 
-      if (incidencias?.id) {
-        const { error } = await client
-          .from('incidencias')
-          .update({ estado: 'resuelto' })
-          .eq('id', incidencias.id);
+      const { data: updated, error } = await client
+        .from('incidencias')
+        .update({ estado: 'resuelta' })
+        .eq('id', incidencia.id)
+        .select('id');
+      const { data: unchanged, error: verifyError } = await client
+        .from('incidencias')
+        .select('estado')
+        .eq('id', incidencia.id)
+        .single();
 
-        logRLSResult({
-          usuario: 'pasajero_a',
-          rol: 'pasajero',
-          tabla: 'incidencias',
-          operacion: 'UPDATE',
-          esperado: 'rechazado',
-          exitoso: error !== null,
-          error: error?.message,
-        });
+      logRLSResult({
+        usuario: 'pasajero_a',
+        rol: 'pasajero',
+        region: 'Jonacatepec',
+        tabla: 'incidencias',
+        operacion: 'UPDATE',
+        esperado: 'rechazado',
+        exitoso: Boolean(error) || updated?.length === 0,
+        error: error?.message,
+      });
 
-        expect(typeof error !== 'undefined').toBe(true);
-      }
+      expect(verifyError).toBeNull();
+      expect(Boolean(error) || updated?.length === 0).toBe(true);
+      expect(unchanged?.estado).toBe('abierta');
     });
   });
 });

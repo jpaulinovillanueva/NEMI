@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { soporteService } from '../../services/soporte';
 import { NavBar } from '../common/NavBar';
 import { ConfirmModal } from '../common/ConfirmModal';
 
@@ -26,37 +27,47 @@ export const ReportarIncidencia: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [mostrarConfirm, setMostrarConfirm] = useState(false);
   const [incidenciaEnviada, setIncidenciaEnviada] = useState(false);
+  const envioEnCurso = useRef(false);
+  const redirectTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (redirectTimer.current !== null) window.clearTimeout(redirectTimer.current);
+  }, []);
 
   const handleAgregarFoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const archivos = e.target.files;
     if (!archivos) return;
 
-    for (let i = 0; i < Math.min(archivos.length, 3); i++) {
-      const archivo = archivos[i];
-      
-      // Verificar que sea imagen
-      if (!archivo.type.startsWith('image/')) {
-        setError('Solo se permiten imágenes');
-        return;
-      }
+    const archivosNuevos = Array.from(archivos);
+    if (fotos.length + archivosNuevos.length > 3) {
+      setError('Puedes adjuntar hasta 3 fotos.');
+      e.target.value = '';
+      return;
+    }
+    if (archivosNuevos.some(archivo => !archivo.type.startsWith('image/'))) {
+      setError('Solo se permiten imágenes.');
+      e.target.value = '';
+      return;
+    }
+    if (archivosNuevos.some(archivo => archivo.size > 5 * 1024 * 1024)) {
+      setError('Cada imagen debe pesar menos de 5 MB.');
+      e.target.value = '';
+      return;
+    }
 
-      // Verificar tamaño (máx 5 MB)
-      if (archivo.size > 5 * 1024 * 1024) {
-        setError('Las imágenes deben pesar menos de 5 MB');
-        return;
-      }
-
-      setFotos(prev => [...prev, archivo]);
-
-      // Generar preview
+    setFotos(prev => [...prev, ...archivosNuevos]);
+    for (const archivo of archivosNuevos) {
       const reader = new FileReader();
       reader.onload = (evt) => {
-        setPreviewFotos(prev => [...prev, evt.target?.result as string]);
+        const preview = evt.target?.result;
+        if (typeof preview === 'string') setPreviewFotos(prev => [...prev, preview]);
       };
+      reader.onerror = () => setError(`No se pudo preparar la vista previa de ${archivo.name}.`);
       reader.readAsDataURL(archivo);
     }
 
     setError(null);
+    e.target.value = '';
   };
 
   const removerFoto = (index: number) => {
@@ -65,6 +76,7 @@ export const ReportarIncidencia: React.FC = () => {
   };
 
   const handleEnviar = async () => {
+    if (envioEnCurso.current) return;
     if (!tipo || !descripcion.trim()) {
       setError('Completa los campos obligatorios');
       return;
@@ -75,62 +87,56 @@ export const ReportarIncidencia: React.FC = () => {
       return;
     }
 
+    if (!usuario?.id) {
+      setError('Inicia sesión nuevamente para reportar una incidencia.');
+      return;
+    }
+
+    envioEnCurso.current = true;
     try {
       setEnviando(true);
       setError(null);
 
       // Subir fotos si existen
-      const urlsFotos = [];
+      const rutasFotos = [];
       for (let i = 0; i < fotos.length; i++) {
         const archivo = fotos[i];
-        const ruta = `${usuario?.id}/incidencias/${Date.now()}-${i}.jpg`;
+        const extension = archivo.type === 'image/png' ? 'png'
+          : archivo.type === 'image/webp' ? 'webp'
+            : 'jpg';
+        const ruta = `${usuario.id}/incidencias/${Date.now()}-${i}-${crypto.randomUUID()}.${extension}`;
         
         const { error: uploadError } = await supabase.storage
           .from('fotos-incidencia')
           .upload(ruta, archivo);
 
-        if (uploadError) {
-          console.error('Error subiendo foto:', uploadError);
-          continue;
-        }
+        if (uploadError) throw uploadError;
 
-        // Generar URL firmada
-        const { data } = supabase.storage
-          .from('fotos-incidencia')
-          .getPublicUrl(ruta);
-        
-        urlsFotos.push(data.publicUrl);
+        rutasFotos.push(ruta);
       }
 
-      // Crear incidencia
-      const { error: incidenciaError } = await supabase
-        .from('incidencias')
-        .insert([
-          {
-            usuario_id: usuario?.id,
-            tipo,
-            descripcion,
-            viaje_id: id || null,
-            fotos: urlsFotos,
-            estado: 'abierta',
-            prioridad: tipo === 'acoso' || tipo === 'accidente' ? 'alta' : 'media',
-            creado_en: new Date().toISOString(),
-          },
-        ]);
-
-      if (incidenciaError) throw incidenciaError;
+      await soporteService.crearIncidencia(
+        usuario.id,
+        'pasajero',
+        tipo === 'acoso' || tipo === 'seguridad'
+          ? 'seguridad'
+          : tipo === 'otro' ? 'otro' : 'viaje',
+        descripcion,
+        tipo === 'acoso' || tipo === 'accidente' ? 'alta' : 'media',
+        { viajeId: id || null, fotos: rutasFotos },
+      );
 
       setIncidenciaEnviada(true);
       setMostrarConfirm(false);
 
-      // Redirigir después de 2 segundos
-      setTimeout(() => {
+      redirectTimer.current = window.setTimeout(() => {
         navigate('/pasajero/incidencias');
       }, 2000);
     } catch (err) {
       console.error('Error creando incidencia:', err);
-      setError('Error al enviar incidencia. Intenta de nuevo.');
+      setError(err instanceof Error ? `No se pudo enviar la incidencia: ${err.message}` : 'No se pudo enviar la incidencia. Intenta de nuevo.');
     } finally {
+      envioEnCurso.current = false;
       setEnviando(false);
     }
   };
@@ -163,7 +169,7 @@ export const ReportarIncidencia: React.FC = () => {
 
         {/* Error */}
         {error && (
-          <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg">
+          <div role="alert" className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg">
             {error}
           </div>
         )}
@@ -178,7 +184,9 @@ export const ReportarIncidencia: React.FC = () => {
             {TIPOS_INCIDENCIA.map(tipoOpc => (
               <button
                 key={tipoOpc.id}
+                type="button"
                 onClick={() => setTipo(tipoOpc.id)}
+                aria-pressed={tipo === tipoOpc.id}
                 className={`p-4 border-2 rounded-lg text-left font-semibold transition ${
                   tipo === tipoOpc.id
                     ? 'border-green-600 bg-green-50 text-green-900'
@@ -230,7 +238,9 @@ export const ReportarIncidencia: React.FC = () => {
                 <div key={idx} className="relative">
                   <img src={preview} alt={`Preview ${idx}`} className="w-full h-24 object-cover rounded-lg" />
                   <button
+                    type="button"
                     onClick={() => removerFoto(idx)}
+                    aria-label={`Quitar imagen ${idx + 1}`}
                     className="absolute -top-2 -right-2 bg-red-600 text-white rounded-full w-6 h-6 flex items-center justify-center font-bold"
                   >
                     ✕
@@ -260,6 +270,7 @@ export const ReportarIncidencia: React.FC = () => {
         {/* Botones */}
         <div className="space-y-3">
           <button
+            type="button"
             onClick={() => setMostrarConfirm(true)}
             disabled={!tipo || descripcion.trim().length < 20 || enviando}
             className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-3 px-6 rounded-lg transition"
@@ -268,6 +279,7 @@ export const ReportarIncidencia: React.FC = () => {
           </button>
 
           <button
+            type="button"
             onClick={() => navigate('/pasajero/incidencias')}
             className="w-full bg-gray-200 hover:bg-gray-300 text-gray-800 font-semibold py-3 rounded-lg transition"
           >

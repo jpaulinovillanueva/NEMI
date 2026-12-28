@@ -1,126 +1,223 @@
 import { supabase } from '../config/supabase';
-import type { SolicitudViaje, Viaje } from '../types/database';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import type { SolicitudViaje, Viaje, Zona } from '../types/database';
+
+export interface CrearSolicitudViajeInput {
+  regionId: string;
+  zonaOrigenId: string;
+  zonaDestinoId: string | null;
+  origen: { lat: number; lng: number; referencia: string };
+  destino: { lat: number; lng: number; referencia: string };
+  plazasOcupadas: number;
+  bebesSinPlaza: number;
+  idempotencyKey: string;
+}
+
+export interface CoincidenciaZona {
+  zona_id: string;
+  nombre: string;
+  tipo_zona: Zona['tipo_zona'];
+  coincidencia: 'zona' | 'alias';
+}
+
+const TRANSICIONES_VIAJE: Record<Viaje['estado'], readonly Viaje['estado'][]> = {
+  pendiente: ['asignado', 'cancelado'],
+  asignado: ['en_camino', 'cancelado'],
+  en_camino: ['llegue', 'cancelado'],
+  llegue: ['iniciado', 'cancelado'],
+  iniciado: ['completado', 'cancelado'],
+  completado: [],
+  cancelado: [],
+};
 
 export const viajeService = {
-  async crearSolicitud(
-    pasajeroId: string,
-    origen: { lat: number; lng: number; referencia: string },
-    destino: { lat: number; lng: number; referencia: string },
-    regionId: string
-  ) {
-    const { data: config } = await supabase
-      .from('configuracion_regional')
-      .select('tarifa_base, tarifa_por_km')
-      .eq('region_id', regionId)
-      .single();
-
-    // Calcular distancia (simplificado - usar librería real en producción)
-    const distancia = this.calcularDistancia(origen.lat, origen.lng, destino.lat, destino.lng);
-    const tarifaEstimada = config ? (config.tarifa_base + distancia * config.tarifa_por_km) : 0;
-
-    const { data, error } = await supabase.from('solicitudes_viaje').insert({
-      pasajero_id: pasajeroId,
-      origen_lat: origen.lat,
-      origen_lng: origen.lng,
-      origen_referencia: origen.referencia,
-      destino_lat: destino.lat,
-      destino_lng: destino.lng,
-      destino_referencia: destino.referencia,
-      distancia_estimada: distancia,
-      tarifa_estimada: tarifaEstimada,
-      estado: 'pendiente',
-    });
+  async obtenerViajePasajero(viajeId: string, pasajeroId: string): Promise<Viaje | null> {
+    const { data, error } = await supabase
+      .from('viajes')
+      .select('*')
+      .eq('id', viajeId)
+      .eq('pasajero_id', pasajeroId)
+      .maybeSingle();
 
     if (error) throw error;
     return data;
   },
 
-  async obtenerSolicitudesPendientes(_regionId: string) {
-    const { data, error } = await supabase
-      .from('solicitudes_viaje')
-      .select('*')
-      .eq('estado', 'pendiente');
-
-    if (error) throw error;
-    return data as SolicitudViaje[];
+  suscribirCambiosViaje(
+    viajeId: string,
+    onChange: () => void,
+    onStatus?: (status: string) => void,
+  ): RealtimeChannel {
+    return supabase
+      .channel(`viaje:${viajeId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'viajes',
+        filter: `id=eq.${viajeId}`,
+      }, onChange)
+      .subscribe(status => onStatus?.(status));
   },
 
-  async aceptarSolicitud(solicitudId: string, choferTurnoId: string, choferId: string) {
-    const { data: solicitud } = await supabase
+  async obtenerZonas(regionId: string): Promise<Zona[]> {
+    const { data, error } = await supabase
+      .from('zonas')
+      .select('id, region_id, nombre, nombre_normalizado, tipo_zona, activa, operativa, es_sintetica')
+      .eq('region_id', regionId)
+      .eq('activa', true)
+      .order('nombre');
+    if (error) throw error;
+    return data ?? [];
+  },
+
+  async buscarCoincidenciasZona(regionId: string, nombre: string): Promise<CoincidenciaZona[]> {
+    const { data, error } = await supabase.rpc('buscar_coincidencias_zona', {
+      p_region_id: regionId,
+      p_nombre: nombre,
+    });
+    if (error) throw error;
+    return data ?? [];
+  },
+
+  async crearPropuestaZona(regionId: string, nombre: string) {
+    const { data, error } = await supabase.rpc('crear_propuesta_zona', {
+      p_region_id: regionId,
+      p_nombre: nombre,
+    });
+    if (error) throw error;
+    if (!data) throw new Error('No se pudo registrar la propuesta de zona');
+    return data;
+  },
+
+  async crearSolicitud(input: CrearSolicitudViajeInput): Promise<SolicitudViaje> {
+    const distancia = this.calcularDistancia(
+      input.origen.lat,
+      input.origen.lng,
+      input.destino.lat,
+      input.destino.lng,
+    );
+    const { data, error } = await supabase.rpc('crear_solicitud_viaje', {
+      p_region_id: input.regionId,
+      p_zona_origen_id: input.zonaOrigenId,
+      p_zona_destino_id: input.zonaDestinoId,
+      p_origen_lat: input.origen.lat,
+      p_origen_lng: input.origen.lng,
+      p_origen_referencia: input.origen.referencia,
+      p_destino_lat: input.destino.lat,
+      p_destino_lng: input.destino.lng,
+      p_destino_referencia: input.destino.referencia,
+      p_distancia_estimada: distancia,
+      p_plazas_ocupadas: input.plazasOcupadas,
+      p_bebes_sin_plaza: input.bebesSinPlaza,
+      p_idempotency_key: input.idempotencyKey,
+    });
+    if (error) throw error;
+    if (!data) throw new Error('No se pudo crear la solicitud de viaje');
+    return data;
+  },
+
+  async obtenerSolicitud(solicitudId: string): Promise<SolicitudViaje | null> {
+    const { data, error } = await supabase
       .from('solicitudes_viaje')
       .select('*')
       .eq('id', solicitudId)
-      .single();
-
-    if (!solicitud) throw new Error('Solicitud no encontrada');
-
-    const { data: config } = await supabase
-      .from('configuracion_regional')
-      .select('tarifa_base, tarifa_por_km')
-      .single();
-
-    const distancia = this.calcularDistancia(
-      solicitud.origen_lat,
-      solicitud.origen_lng,
-      solicitud.destino_lat,
-      solicitud.destino_lng
-    );
-
-    const tarifaBase = config?.tarifa_base || 15;
-    const tarifaPorKm = config?.tarifa_por_km || 6;
-    const tarifaTotal = tarifaBase + distancia * tarifaPorKm;
-
-    // Crear viaje
-    const { data: viaje, error: viajeError } = await supabase.from('viajes').insert({
-      solicitud_id: solicitudId,
-      pasajero_id: solicitud.pasajero_id,
-      chofer_id: choferId,
-      turno_chofer_id: choferTurnoId,
-      origen_lat: solicitud.origen_lat,
-      origen_lng: solicitud.origen_lng,
-      origen_referencia: solicitud.origen_referencia,
-      destino_lat: solicitud.destino_lat,
-      destino_lng: solicitud.destino_lng,
-      destino_referencia: solicitud.destino_referencia,
-      distancia_km: distancia,
-      tarifa_base: tarifaBase,
-      tarifa_por_km: tarifaPorKm,
-      tarifa_total: tarifaTotal,
-      tarifa_chofer: tarifaTotal * 0.8,
-      tarifa_plataforma: tarifaTotal * 0.2,
-      estado: 'asignado',
-    });
-
-    if (viajeError) throw viajeError;
-
-    // Actualizar solicitud
-    await supabase.from('solicitudes_viaje').update({ estado: 'aceptada' }).eq('id', solicitudId);
-
-    return viaje;
+      .maybeSingle();
+    if (error) throw error;
+    return data;
   },
 
-  async actualizarEstadoViaje(viajeId: string, nuevoEstado: string) {
+  async proponerPrecio(
+    solicitudId: string,
+    turnoChoferId: string,
+    precioPorPasajero: number,
+    guardarPrecioHabitual: boolean,
+  ): Promise<SolicitudViaje> {
+    const { data, error } = await supabase.rpc('proponer_precio_solicitud', {
+      p_solicitud_id: solicitudId,
+      p_turno_chofer_id: turnoChoferId,
+      p_precio_por_pasajero: precioPorPasajero,
+      p_guardar_precio_habitual: guardarPrecioHabitual,
+    });
+    if (error) throw error;
+    if (!data) throw new Error('No se pudo enviar la oferta de precio');
+    return data;
+  },
+
+  async confirmarOferta(solicitudId: string): Promise<Viaje> {
+    const { data, error } = await supabase.rpc('confirmar_oferta_viaje', {
+      p_solicitud_id: solicitudId,
+    });
+    if (error) throw error;
+    if (!data) throw new Error('No se pudo confirmar la oferta');
+    return data;
+  },
+
+  async rechazarOferta(solicitudId: string): Promise<boolean> {
+    const { data, error } = await supabase.rpc('rechazar_oferta_viaje', {
+      p_solicitud_id: solicitudId,
+    });
+    if (error) throw error;
+    if (data !== true) throw new Error('No se pudo rechazar la oferta');
+    return data;
+  },
+
+  async obtenerSolicitudesPendientes(regionId: string): Promise<SolicitudViaje[]> {
     const { data, error } = await supabase
-      .from('viajes')
-      .update({ estado: nuevoEstado })
-      .eq('id', viajeId);
+      .from('solicitudes_viaje')
+      .select('*')
+      .eq('estado', 'pendiente')
+      .eq('region_id', regionId)
+      .order('creado_en', { ascending: false });
 
     if (error) throw error;
+    return data ?? [];
+  },
+
+  async actualizarEstadoViaje(viajeId: string, nuevoEstado: Viaje['estado']) {
+    const { data: viaje, error: lookupError } = await supabase
+      .from('viajes')
+      .select('estado')
+      .eq('id', viajeId)
+      .single();
+
+    if (lookupError) throw lookupError;
+    if (!viaje) throw new Error('Viaje no encontrado');
+    if (!TRANSICIONES_VIAJE[viaje.estado as Viaje['estado']]?.includes(nuevoEstado)) {
+      throw new Error(`Transición inválida: ${viaje.estado} -> ${nuevoEstado}`);
+    }
+
+    const { data, error } = await supabase.rpc('transicionar_estado_viaje', {
+      p_viaje_id: viajeId,
+      p_nuevo_estado: nuevoEstado,
+    });
+
+    if (error) throw error;
+    if (!data) throw new Error('El estado del viaje cambió durante la actualización');
     return data;
   },
 
   async cancelarViaje(viajeId: string, razon: string, quienCancela: 'pasajero' | 'chofer') {
-    const { data, error } = await supabase
-      .from('viajes')
-      .update({
-        estado: 'cancelado',
-        razon_cancelacion: razon,
-        quien_cancelo: quienCancela,
-      })
-      .eq('id', viajeId);
+    if (!razon.trim()) throw new Error('La razón de cancelación es obligatoria');
+    if (quienCancela === 'chofer') {
+      const { data, error } = await supabase.rpc('transicionar_estado_viaje', {
+        p_viaje_id: viajeId,
+        p_nuevo_estado: 'cancelado',
+        p_razon: razon,
+      });
+      if (error) throw error;
+      if (!data) throw new Error('El viaje no está en un estado cancelable');
+      return data;
+    }
 
+    const { data, error } = await supabase.rpc('cancel_service', {
+      p_id_servicio: viajeId,
+      p_tipo_servicio: 'viaje',
+      p_motivo: razon,
+    });
     if (error) throw error;
-    return data;
+    const resultado = Array.isArray(data) ? data[0] : data;
+    if (!resultado?.exito) throw new Error(resultado?.mensaje ?? 'El viaje no está en un estado cancelable');
+    return resultado;
   },
 
   async obtenerViajesActivos(choferId: string) {
@@ -135,6 +232,17 @@ export const viajeService = {
   },
 
   calcularDistancia(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const coordinates = [lat1, lng1, lat2, lng2];
+    if (
+      !coordinates.every(Number.isFinite)
+      || Math.abs(lat1) > 90
+      || Math.abs(lat2) > 90
+      || Math.abs(lng1) > 180
+      || Math.abs(lng2) > 180
+    ) {
+      throw new RangeError('Coordenadas fuera de rango');
+    }
+
     const R = 6371;
     const dLat = ((lat2 - lat1) * Math.PI) / 180;
     const dLng = ((lng2 - lng1) * Math.PI) / 180;

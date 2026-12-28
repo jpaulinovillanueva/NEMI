@@ -375,7 +375,7 @@ export const RegistroComercio: React.FC = () => {
 
           {/* Botón submit */}
           <button
-            type="submit"
+            type="button"
             disabled={loading}
             onClick={() => setShowConfirm(true)}
             className="w-full bg-green-900 text-white font-bold py-3 rounded-lg hover:bg-green-800 transition disabled:opacity-50"

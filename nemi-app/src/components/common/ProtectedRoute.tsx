@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { rolService } from '../../services/rol';
-import { AccessDenied, Loading } from './States';
+import { AccessDenied, ErrorState, Loading } from './States';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -11,18 +11,27 @@ interface ProtectedRouteProps {
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, rolesPermitidos }) => {
-  const { usuario, cargando } = useAuth();
+  const { usuario, cargando, error: authError } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
+  const profileError = useAuthStore(state => state.error);
 
   if (cargando) {
     return <Loading mensaje="Verificando acceso..." />;
   }
 
   if (!usuario) {
-    return <Navigate to="/registro" replace />;
+    return <Navigate to="/login" replace />;
   }
 
-  if (!perfil) {
+  if (!perfil || perfil.id !== usuario.id) {
+    if (profileError || authError) {
+      return (
+        <ErrorState
+          titulo="No se pudo cargar tu perfil"
+          mensaje={profileError || authError || 'Intenta iniciar sesión nuevamente.'}
+        />
+      );
+    }
     return <Loading mensaje="Cargando perfil..." />;
   }
 

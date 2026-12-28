@@ -7,20 +7,12 @@ import { Loading } from '../common/States';
 interface Entrega {
   id: string;
   repartidor_id: string;
-  pedido_id: string;
   comercio_id: string;
   estado: string;
-  fecha_asignacion: string;
-  fecha_recogida?: string;
-  fecha_entrega?: string;
-  total_cobrado?: number;
-  detalles: any;
-  comercios?: {
-    nombre: string;
-  };
-  pedidos?: {
-    total: number;
-  };
+  creado_en: string;
+  total_pedido: number;
+  metodo_pago: string;
+  comercios?: { nombre_establecimiento: string } | null;
 }
 
 export const HistorialRepartidor: React.FC = () => {
@@ -36,30 +28,35 @@ export const HistorialRepartidor: React.FC = () => {
     try {
       setError('');
 
+      const { data: repartidor, error: roleError } = await supabase
+        .from('repartidores')
+        .select('id')
+        .eq('perfil_id', usuario?.id || '')
+        .maybeSingle();
+
+      if (roleError) throw roleError;
+      if (!repartidor) throw new Error('No hay un perfil de repartidor vinculado a esta cuenta.');
+
       let query = supabase
-        .from('asignaciones_reparto')
+        .from('pedidos')
         .select(`
           id,
           repartidor_id,
-          pedido_id,
           comercio_id,
           estado,
-          fecha_asignacion,
-          fecha_recogida,
-          fecha_entrega,
-          total_cobrado,
-          detalles,
-          comercios(nombre),
-          pedidos(total)
+          creado_en,
+          total_pedido,
+          metodo_pago,
+          comercios(nombre_establecimiento)
         `)
-        .eq('repartidor_id', usuario?.id || '');
+        .eq('repartidor_id', repartidor.id);
 
       if (filtroEstado !== 'todos') {
         query = query.eq('estado', filtroEstado);
       }
 
       const { data, error: dbError } = await query
-        .order('fecha_asignacion', { ascending: false })
+        .order('creado_en', { ascending: false })
         .range((page - 1) * itemsPerPage, page * itemsPerPage - 1);
 
       if (dbError) throw dbError;
@@ -81,23 +78,24 @@ export const HistorialRepartidor: React.FC = () => {
 
   const getEstadoLabel = (estado: string) => {
     const labels: Record<string, string> = {
-      asignada: '📋 Asignada',
-      recogida: '📦 Recogida',
-      entregada: '✅ Entregada',
-      cancelada: '❌ Cancelada',
+      asignado: '📋 Asignado',
+      recogido: '📦 Recogido',
+      en_camino: '🚗 En camino',
+      entregado: '✅ Entregado',
+      cancelado: '❌ Cancelado',
     };
     return labels[estado] || estado;
   };
 
   const getEstadoColor = (estado: string) => {
     switch (estado) {
-      case 'asignada':
+      case 'asignado':
         return 'bg-blue-100 text-blue-800 border-blue-300';
-      case 'recogida':
+      case 'recogido':
         return 'bg-yellow-100 text-yellow-800 border-yellow-300';
-      case 'entregada':
+      case 'entregado':
         return 'bg-green-100 text-green-800 border-green-300';
-      case 'cancelada':
+      case 'cancelado':
         return 'bg-red-100 text-red-800 border-red-300';
       default:
         return 'bg-gray-100 text-gray-800 border-gray-300';
@@ -114,8 +112,8 @@ export const HistorialRepartidor: React.FC = () => {
   }
 
   const totalEntregado = entregas
-    .filter(e => e.estado === 'entregada')
-    .reduce((sum, e) => sum + (e.total_cobrado || 0), 0);
+    .filter(e => e.estado === 'entregado')
+    .reduce((sum, e) => sum + e.total_pedido, 0);
 
   return (
     <div className="bg-gray-50 min-h-screen">
@@ -131,8 +129,11 @@ export const HistorialRepartidor: React.FC = () => {
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
             <p className="text-red-700 font-semibold">❌ {error}</p>
+            <button type="button" onClick={() => void cargarEntregas()} className="mt-2 underline">
+              Reintentar
+            </button>
           </div>
         )}
 
@@ -140,7 +141,7 @@ export const HistorialRepartidor: React.FC = () => {
         <div className="bg-white rounded-lg shadow-md p-4">
           <label className="block text-sm font-bold text-gray-700 mb-2">Filtrar por Estado:</label>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-            {['asignada', 'recogida', 'entregada', 'cancelada', 'todos'].map(estado => (
+            {['asignado', 'recogido', 'en_camino', 'entregado', 'cancelado', 'todos'].map(estado => (
               <button
                 key={estado}
                 onClick={() => {
@@ -153,10 +154,11 @@ export const HistorialRepartidor: React.FC = () => {
                     : 'bg-gray-200 text-gray-800 hover:bg-gray-300'
                 }`}
               >
-                {estado === 'asignada' && '📋'}
-                {estado === 'recogida' && '📦'}
-                {estado === 'entregada' && '✅'}
-                {estado === 'cancelada' && '❌'}
+                {estado === 'asignado' && '📋'}
+                {estado === 'recogido' && '📦'}
+                {estado === 'en_camino' && '🚗'}
+                {estado === 'entregado' && '✅'}
+                {estado === 'cancelado' && '❌'}
                 {estado === 'todos' && '📋'}
               </button>
             ))}
@@ -173,11 +175,11 @@ export const HistorialRepartidor: React.FC = () => {
             <div className="bg-blue-50 rounded-lg shadow-md p-4 border border-blue-200">
               <p className="text-sm text-blue-700 font-bold">Entregas Exitosas</p>
               <p className="text-3xl font-bold text-blue-900">
-                {entregas.filter(e => e.estado === 'entregada').length}
+                {entregas.filter(e => e.estado === 'entregado').length}
               </p>
             </div>
             <div className="bg-yellow-50 rounded-lg shadow-md p-4 border border-yellow-200">
-              <p className="text-sm text-yellow-700 font-bold">Total Cobrado</p>
+              <p className="text-sm text-yellow-700 font-bold">Total de pedidos entregados</p>
               <p className="text-3xl font-bold text-yellow-900">${totalEntregado.toFixed(2)}</p>
             </div>
           </div>
@@ -196,13 +198,13 @@ export const HistorialRepartidor: React.FC = () => {
                   <div className="flex items-start justify-between">
                     <div className="flex-1">
                       <h2 className="text-lg font-bold text-gray-800">
-                        {(entrega.comercios as any)?.[0]?.nombre || 'Comercio'}
+                        {entrega.comercios?.nombre_establecimiento || 'Comercio'}
                       </h2>
                       <p className="text-sm text-gray-600 mt-1">
-                        📅 {new Date(entrega.fecha_asignacion).toLocaleString()}
+                        📅 {new Date(entrega.creado_en).toLocaleString()}
                       </p>
                       <p className="text-sm text-gray-600">
-                        📋 Pedido #{entrega.pedido_id.slice(0, 8).toUpperCase()}
+                        📋 Pedido #{entrega.id.slice(0, 8).toUpperCase()}
                       </p>
                     </div>
                     <span className={`px-3 py-1 rounded-full text-sm font-bold border ${getEstadoColor(entrega.estado)}`}>
@@ -213,37 +215,15 @@ export const HistorialRepartidor: React.FC = () => {
                   {/* Detalles de la entrega */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-gray-50 rounded-lg p-3">
                     <div>
-                      <p className="text-xs text-gray-600 font-bold">Total Pedido</p>
-                      <p className="text-lg font-bold text-gray-800">
-                        ${(entrega.pedidos as any)?.[0]?.total || 0}
-                      </p>
+                      <p className="text-xs text-gray-600 font-bold">Total del pedido</p>
+                      <p className="text-lg font-bold text-green-900">${entrega.total_pedido.toFixed(2)}</p>
                     </div>
                     <div>
-                      <p className="text-xs text-gray-600 font-bold">Cobrado</p>
-                      <p className="text-lg font-bold text-green-900">${(entrega.total_cobrado || 0).toFixed(2)}</p>
+                      <p className="text-xs text-gray-600 font-bold">Método de pago</p>
+                      <p className="text-lg font-bold text-gray-800">{entrega.metodo_pago}</p>
                     </div>
-                    {entrega.fecha_entrega && (
-                      <div>
-                        <p className="text-xs text-gray-600 font-bold">Tiempo Entrega</p>
-                        <p className="text-lg font-bold text-gray-800">
-                          {Math.round(
-                            (new Date(entrega.fecha_entrega).getTime() -
-                              new Date(entrega.fecha_asignacion).getTime()) /
-                              60000
-                          )}{' '}
-                          min
-                        </p>
-                      </div>
-                    )}
                   </div>
 
-                  {/* Notas */}
-                  {entrega.detalles?.notas && (
-                    <div className="bg-blue-50 rounded-lg p-3 border border-blue-200">
-                      <p className="text-xs font-bold text-blue-900 mb-1">📝 Notas:</p>
-                      <p className="text-sm text-blue-800">{entrega.detalles.notas}</p>
-                    </div>
-                  )}
                 </div>
               </div>
             ))}

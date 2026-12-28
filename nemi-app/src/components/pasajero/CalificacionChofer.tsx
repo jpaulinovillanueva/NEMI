@@ -9,7 +9,7 @@ import { ConfirmModal } from '../common/ConfirmModal';
 export const CalificacionChofer: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { usuario: _usuario } = useAuth();
+  const { usuario } = useAuth();
   const [puntuacion, setPuntuacion] = useState<number>(5);
   const [comentario, setComentario] = useState<string>('');
   const [cargando, setCargando] = useState(false);
@@ -17,27 +17,41 @@ export const CalificacionChofer: React.FC = () => {
   const [mostrarConfirmacion, setMostrarConfirmacion] = useState(false);
 
   const handleCalificar = async () => {
-    if (!id) return;
+    if (cargando) return;
+    if (!id) {
+      setError('Viaje no encontrado');
+      return;
+    }
+    if (!usuario?.id) {
+      setError('Debes iniciar sesión para calificar.');
+      return;
+    }
 
     try {
       setCargando(true);
       setError(null);
 
-      // Obtener datos del viaje
       const { data: viaje, error: errViaje } = await supabase
         .from('viajes')
-        .select('chofer_id, pasajero_id')
+        .select('chofer_id, pasajero_id, estado')
         .eq('id', id)
         .single();
 
       if (errViaje || !viaje) throw errViaje || new Error('Viaje no encontrado');
+      if (viaje.pasajero_id !== usuario.id) {
+        setError('No participaste en este viaje.');
+        return;
+      }
+      if (viaje.estado !== 'completado') {
+        setError('El viaje debe estar completado para calificar.');
+        return;
+      }
 
-      // Crear calificación
       const { error: errCalif } = await supabase
         .from('calificaciones')
         .insert({
           origen_tipo: 'pasajero',
-          origen_id: viaje.pasajero_id,
+          origen_id: usuario.id,
           destino_tipo: 'chofer',
           destino_id: viaje.chofer_id,
           puntuacion: Math.round(puntuacion),
@@ -51,6 +65,7 @@ export const CalificacionChofer: React.FC = () => {
     } catch (err) {
       console.error('Error calificando:', err);
       setError('Error al guardar calificación');
+    } finally {
       setCargando(false);
     }
   };
@@ -111,7 +126,7 @@ export const CalificacionChofer: React.FC = () => {
 
         {/* Error */}
         {error && (
-          <div className="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-lg text-sm">
+          <div role="alert" className="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-lg text-sm">
             {error}
           </div>
         )}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { soporteService } from '../../services/soporte';
 import { NavBar } from '../common/NavBar';
 import { Loading } from '../common/States';
 import { ConfirmModal } from '../common/ConfirmModal';
@@ -12,10 +13,10 @@ export const CompartirViaje: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const [compartirViaje, setCompartirViaje] = useState<CompartirViajeType | null>(null);
-  const [_token, setToken] = useState<string>('');
   const [enlace, setEnlace] = useState<string>('');
   const [cargando, setCargando] = useState(false);
   const [copiado, setCopiado] = useState(false);
+  const [error, setError] = useState('');
   const [mostrarConfirmRevoke, setMostrarConfirmRevoke] = useState(false);
   const [revocando, setRevocando] = useState(false);
 
@@ -30,20 +31,24 @@ export const CompartirViaje: React.FC = () => {
         .from('compartir_viaje')
         .select('*')
         .eq('viaje_id', id)
-        .eq('revocado', false)
+        .is('revoked_at', null)
+        .gt('expire_en', new Date().toISOString())
+        .order('creado_en', { ascending: false })
+        .limit(1)
         .maybeSingle();
 
-      if (error && error.code !== 'PGRST116') throw error;
+      if (error) throw error;
 
       if (data) {
         setCompartirViaje(data);
-        // Generar URL con token
         const url = `${window.location.origin}/viaje/compartido/${data.token_acceso}`;
         setEnlace(url);
-        setToken(data.token_acceso);
+      } else {
+        setCompartirViaje(null);
+        setEnlace('');
       }
     } catch (err) {
-      console.error('Error cargando compartir viaje:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo cargar el enlace compartido');
     } finally {
       setCargando(false);
     }
@@ -59,43 +64,15 @@ export const CompartirViaje: React.FC = () => {
     if (!id || !usuario) return;
 
     try {
+      setError('');
       setCargando(true);
 
-      // Generar token único
-      const nuevoToken = `share_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      
-      // Revocar enlace anterior si existe
-      if (compartirViaje) {
-        await supabase
-          .from('compartir_viaje')
-          .update({ revocado: true })
-          .eq('id', compartirViaje.id);
-      }
-
-      // Crear nuevo compartir viaje
-      const { data, error } = await supabase
-        .from('compartir_viaje')
-        .insert([
-          {
-            viaje_id: id,
-            usuario_creador_id: usuario.id,
-            token_acceso: nuevoToken,
-            expira_en: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-            revocado: false,
-          },
-        ])
-        .select()
-        .single();
-
-      if (error) throw error;
-
+      const data = await soporteService.crearCompartirViaje(id);
       setCompartirViaje(data);
-      const url = `${window.location.origin}/viaje/compartido/${nuevoToken}`;
-      setEnlace(url);
-      setToken(nuevoToken);
+      setEnlace(data.enlace);
       setCopiado(false);
     } catch (err) {
-      console.error('Error creando enlace:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo crear el enlace');
     } finally {
       setCargando(false);
     }
@@ -107,7 +84,7 @@ export const CompartirViaje: React.FC = () => {
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2000);
     } catch (err) {
-      console.error('Error copiando:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo copiar el enlace');
     }
   };
 
@@ -115,21 +92,16 @@ export const CompartirViaje: React.FC = () => {
     if (!compartirViaje) return;
 
     try {
+      setError('');
       setRevocando(true);
 
-      const { error } = await supabase
-        .from('compartir_viaje')
-        .update({ revocado: true })
-        .eq('id', compartirViaje.id);
-
-      if (error) throw error;
+      await soporteService.revocarCompartirViaje(compartirViaje.id);
 
       setCompartirViaje(null);
       setEnlace('');
-      setToken('');
       setMostrarConfirmRevoke(false);
     } catch (err) {
-      console.error('Error revocando enlace:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo revocar el enlace');
     } finally {
       setRevocando(false);
     }
@@ -144,10 +116,16 @@ export const CompartirViaje: React.FC = () => {
       <NavBar titulo="Compartir Viaje" />
 
       <div className="max-w-2xl mx-auto p-4 space-y-6">
+        {error && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-800">
+            {error}
+          </div>
+        )}
+
         {/* Header */}
         <div className="bg-white rounded-lg shadow-md p-6">
           <h1 className="text-3xl font-bold text-green-900 mb-2">Compartir Viaje</h1>
-          <p className="text-gray-600">Comparte la ubicación en vivo de tu viaje con un familiar o amigo</p>
+          <p className="text-gray-600">Comparte la ruta y el estado de tu viaje con un familiar o amigo</p>
         </div>
 
         {/* Sin enlace compartido */}
@@ -155,7 +133,7 @@ export const CompartirViaje: React.FC = () => {
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 text-center">
             <div className="text-5xl mb-4">📤</div>
             <h2 className="text-xl font-bold text-blue-900 mb-3">No hay enlace activo</h2>
-            <p className="text-blue-700 mb-6">Genera un enlace para que otros puedan ver tu ubicación en tiempo real</p>
+            <p className="text-blue-700 mb-6">Genera un enlace temporal para compartir el origen, destino y estado del viaje</p>
             <button
               onClick={generarNuevoEnlace}
               disabled={cargando}
@@ -177,7 +155,7 @@ export const CompartirViaje: React.FC = () => {
               </div>
 
               <p className="text-sm text-gray-600 mb-4">
-                Válido hasta: <span className="font-semibold">{new Date(compartirViaje.expira_en).toLocaleString('es-MX')}</span>
+                Válido hasta: <span className="font-semibold">{new Date(compartirViaje.expire_en).toLocaleString('es-MX')}</span>
               </p>
 
               {/* Caja de enlace */}
@@ -202,7 +180,7 @@ export const CompartirViaje: React.FC = () => {
               <div className="space-y-2">
                 <button
                   onClick={() => {
-                    const texto = `Mira mi viaje en tiempo real: ${enlace}`;
+                    const texto = `Consulta el estado de mi viaje: ${enlace}`;
                     const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(texto)}`;
                     window.open(whatsappUrl, '_blank');
                   }}
@@ -213,7 +191,7 @@ export const CompartirViaje: React.FC = () => {
 
                 <button
                   onClick={() => {
-                    const texto = `Mira mi viaje en tiempo real: ${enlace}`;
+                    const texto = `Consulta el estado de mi viaje: ${enlace}`;
                     const mailtoUrl = `mailto:?subject=Compartir viaje&body=${encodeURIComponent(texto)}`;
                     window.location.href = mailtoUrl;
                   }}
@@ -248,9 +226,9 @@ export const CompartirViaje: React.FC = () => {
           <h3 className="font-bold text-amber-900 mb-3">🔒 Seguridad</h3>
           <ul className="text-sm text-amber-800 space-y-2">
             <li>✅ Los enlaces expiran en 24 horas</li>
-            <li>✅ Solo quien tiene el enlace puede ver tu ubicación</li>
+            <li>✅ Solo quien tiene el enlace puede ver el origen, destino y estado del viaje</li>
             <li>✅ Puedes revocar el enlace en cualquier momento</li>
-            <li>✅ La ubicación se actualiza cada 5 segundos</li>
+            <li>✅ No se exponen datos personales del pasajero ni del chofer</li>
           </ul>
         </div>
 

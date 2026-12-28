@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { soporteService } from '../../services/soporte';
 import { NavBar } from '../common/NavBar';
 import { ConfirmModal } from '../common/ConfirmModal';
 
@@ -12,8 +13,10 @@ export const SOS: React.FC = () => {
   const [obteniendoUbicacion, setObteniendoUbicacion] = useState(false);
   const [sosActivo, setSosActivo] = useState(false);
   const [sosEventoId, setSosEventoId] = useState<string | null>(null);
+  const [sosEstado, setSosEstado] = useState<'abierto' | 'en_proceso' | 'cancelacion_solicitada' | null>(null);
   const [descripcion, setDescripcion] = useState<string>('');
   const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
   const [mostrarConfirm, setMostrarConfirm] = useState(false);
   const [mostrarInfo, setMostrarInfo] = useState(true);
 
@@ -23,31 +26,37 @@ export const SOS: React.FC = () => {
     try {
       const { data, error } = await supabase
         .from('sos_eventos')
-        .select('*')
-        .eq('usuario_id', usuario.id)
-        .eq('estado', 'abierto')
+        .select('id, estado, lat, lng')
+        .eq('origen_id', usuario.id)
+        .in('estado', ['abierto', 'en_proceso', 'cancelacion_solicitada'])
         .order('creado_en', { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      if (error && error.code !== 'PGRST116') throw error;
+      if (error) throw error;
 
       if (data) {
         setSosActivo(true);
         setSosEventoId(data.id);
-        setUbicacion({ lat: data.ubicacion_lat, lng: data.ubicacion_lng });
+        setSosEstado(data.estado);
+        setUbicacion({ lat: data.lat, lng: data.lng });
+      } else {
+        setSosActivo(false);
+        setSosEventoId(null);
+        setSosEstado(null);
       }
     } catch (err) {
-      console.error('Error verificando SOS:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo verificar el evento SOS');
     }
   }, [usuario]);
 
   // Obtener ubicación actual
   const obtenerUbicacion = () => {
+    setError('');
     setObteniendoUbicacion(true);
 
     if (!navigator.geolocation) {
-      console.error('Geolocalización no disponible');
+      setError('La geolocalización no está disponible en este dispositivo.');
       setObteniendoUbicacion(false);
       return;
     }
@@ -61,7 +70,7 @@ export const SOS: React.FC = () => {
         setObteniendoUbicacion(false);
       },
       (error) => {
-        console.error('Error obteniendo ubicación:', error);
+        setError(`No se pudo obtener la ubicación: ${error.message}`);
         setObteniendoUbicacion(false);
       },
       { enableHighAccuracy: true }
@@ -79,33 +88,24 @@ export const SOS: React.FC = () => {
     if (!usuario || !ubicacion) return;
 
     try {
+      setError('');
       setCargando(true);
 
-      const { data, error } = await supabase
-        .from('sos_eventos')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            region_id: usuario.id, // TODO: obtener región del perfil
-            ubicacion_lat: ubicacion.lat,
-            ubicacion_lng: ubicacion.lng,
-            descripcion: descripcion || 'SOS activado',
-            estado: 'abierto',
-            creado_en: new Date().toISOString(),
-          },
-        ])
-        .select()
-        .single();
-
-      if (error) throw error;
+      const data = await soporteService.registrarSOS(
+        usuario.id,
+        'pasajero',
+        ubicacion.lat,
+        ubicacion.lng,
+        descripcion || 'SOS activado',
+      );
 
       setSosActivo(true);
       setSosEventoId(data.id);
+      setSosEstado(data.estado);
       setMostrarConfirm(false);
       setMostrarInfo(true);
 
-      // Notificar a soporte
-      await supabase.functions.invoke('enviar-notificacion-fcm', {
+      const { error: notificationError } = await supabase.functions.invoke('enviar-notificacion-fcm', {
         body: {
           titulo: '🆘 SOS URGENTE',
           cuerpo: `${usuario.email} activó SOS en ${ubicacion.lat}, ${ubicacion.lng}`,
@@ -113,9 +113,13 @@ export const SOS: React.FC = () => {
           usuario_id: 'soporte', // A todos los de soporte
           urgente: true,
         },
-      }).catch(err => console.error('Error notificando SOS:', err));
+      });
+      if (notificationError) {
+        setError(`El SOS quedó registrado, pero falló la notificación a soporte: ${notificationError.message}`);
+      }
     } catch (err) {
-      console.error('Error activando SOS:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo completar el registro del SOS');
+      await verificarSosActivo();
     } finally {
       setCargando(false);
     }
@@ -125,20 +129,30 @@ export const SOS: React.FC = () => {
     if (!sosEventoId) return;
 
     try {
+      setError('');
       setCargando(true);
 
-      const { error } = await supabase
-        .from('sos_eventos')
-        .update({ estado: 'atendido' })
-        .eq('id', sosEventoId);
-
-      if (error) throw error;
-
-      setSosActivo(false);
-      setSosEventoId(null);
-      setDescripcion('');
+      const evento = await soporteService.transicionarSOS(sosEventoId, 'cancelar', descripcion);
+      if (evento.estado === 'cancelado') {
+        setSosActivo(false);
+        setSosEventoId(null);
+        setSosEstado(null);
+        setDescripcion('');
+      } else if (
+        evento.estado === 'abierto'
+        || evento.estado === 'en_proceso'
+        || evento.estado === 'cancelacion_solicitada'
+      ) {
+        setSosActivo(true);
+        setSosEstado(evento.estado);
+        if (evento.estado === 'cancelacion_solicitada') {
+          setError('Tu solicitud de cancelación quedó registrada; soporte debe cerrar el evento.');
+        }
+      } else {
+        throw new Error('El evento SOS devolvió un estado inesperado después de la cancelación');
+      }
     } catch (err) {
-      console.error('Error desactivando SOS:', err);
+      setError(err instanceof Error ? err.message : 'No se pudo cancelar el evento SOS');
     } finally {
       setCargando(false);
     }
@@ -159,9 +173,12 @@ export const SOS: React.FC = () => {
           <div>
             <h1 className="text-4xl font-black mb-2">SOS ACTIVO</h1>
             <p className="text-lg text-red-100">
-              Nuestro equipo de soporte ha sido notificado de tu emergencia
+              {sosEstado === 'cancelacion_solicitada'
+                ? 'Tu solicitud de cancelación está pendiente de soporte.'
+                : 'Tu emergencia quedó registrada para atención de soporte.'}
             </p>
           </div>
+          {error && <p role="alert" className="rounded bg-red-900 p-3 text-sm">{error}</p>}
 
           {/* Información de ubicación */}
           {ubicacion && (
@@ -193,13 +210,15 @@ export const SOS: React.FC = () => {
               Entendido, ver detalles
             </button>
 
-            <button
-              onClick={desactivarSOS}
-              disabled={cargando}
-              className="w-full bg-gray-700 hover:bg-gray-800 disabled:opacity-50 text-white font-bold py-3 px-6 rounded-lg transition"
-            >
-              {cargando ? '⏳ Desactivando...' : '❌ Desactivar SOS'}
-            </button>
+            {sosEstado !== 'cancelacion_solicitada' && (
+              <button
+                onClick={desactivarSOS}
+                disabled={cargando}
+                className="w-full bg-gray-700 hover:bg-gray-800 disabled:opacity-50 text-white font-bold py-3 px-6 rounded-lg transition"
+              >
+                {cargando ? '⏳ Solicitando...' : '❌ Solicitar cancelación del SOS'}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -216,6 +235,11 @@ export const SOS: React.FC = () => {
         <NavBar titulo="SOS" />
 
         <div className="max-w-2xl mx-auto p-4 space-y-6 mt-8">
+          {error && (
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
+              {error}
+            </div>
+          )}
           {/* Estado SOS */}
           <div className="bg-red-50 border-2 border-red-600 rounded-lg p-6">
             <div className="flex items-center gap-3 mb-4">
@@ -234,13 +258,15 @@ export const SOS: React.FC = () => {
               </div>
             )}
 
-            <button
-              onClick={desactivarSOS}
-              disabled={cargando}
-              className="w-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold py-3 px-6 rounded-lg transition"
-            >
-              {cargando ? '⏳ Desactivando...' : '✅ Desactivar SOS'}
-            </button>
+            {sosEstado !== 'cancelacion_solicitada' && (
+              <button
+                onClick={desactivarSOS}
+                disabled={cargando}
+                className="w-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold py-3 px-6 rounded-lg transition"
+              >
+                {cargando ? '⏳ Solicitando...' : '✅ Solicitar cancelación'}
+              </button>
+            )}
           </div>
 
           {/* Próximos pasos */}
@@ -285,6 +311,11 @@ export const SOS: React.FC = () => {
       <NavBar titulo="SOS" />
 
       <div className="max-w-2xl mx-auto p-4 space-y-6">
+        {error && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
+            {error}
+          </div>
+        )}
         {/* Warning grande */}
         <div className="bg-red-100 border-4 border-red-600 rounded-lg p-8 text-center">
           <div className="text-7xl mb-4">🆘</div>

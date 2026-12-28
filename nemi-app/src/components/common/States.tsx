@@ -1,14 +1,14 @@
 import React from 'react';
 
 export const Loading: React.FC<{ mensaje?: string }> = ({ mensaje = 'Cargando...' }) => (
-  <div className="flex flex-col items-center justify-center min-h-screen bg-green-900">
+  <div role="status" aria-live="polite" className="flex flex-col items-center justify-center min-h-screen bg-green-900">
     <div className="text-white text-center">
       <div className="mb-4 text-4xl">🚗</div>
       <p className="text-lg">{mensaje}</p>
       <div className="mt-4 flex justify-center gap-1">
-        <div className="w-2 h-2 bg-white rounded-full animate-bounce"></div>
-        <div className="w-2 h-2 bg-white rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
-        <div className="w-2 h-2 bg-white rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
+        <div aria-hidden="true" className="w-2 h-2 bg-white rounded-full animate-bounce"></div>
+        <div aria-hidden="true" className="w-2 h-2 bg-white rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
+        <div aria-hidden="true" className="w-2 h-2 bg-white rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
       </div>
     </div>
   </div>
@@ -19,7 +19,7 @@ export const ErrorState: React.FC<{
   mensaje: string; 
   onReintentar?: () => void;
 }> = ({ titulo, mensaje, onReintentar }) => (
-  <div className="flex flex-col items-center justify-center min-h-screen bg-gray-50 p-6">
+  <div role="alert" className="flex flex-col items-center justify-center min-h-screen bg-gray-50 p-6">
     <div className="text-center max-w-md">
       <div className="text-6xl mb-4">⚠️</div>
       <h2 className="text-2xl font-bold text-gray-800 mb-2">{titulo}</h2>
@@ -27,7 +27,7 @@ export const ErrorState: React.FC<{
       {onReintentar && (
         <button
           onClick={onReintentar}
-          className="bg-green-900 text-white px-6 py-2 rounded-lg hover:bg-green-800 transition"
+          className="min-h-11 min-w-11 bg-green-900 text-white px-6 py-2 rounded-lg hover:bg-green-800 transition"
         >
           Reintentar
         </button>

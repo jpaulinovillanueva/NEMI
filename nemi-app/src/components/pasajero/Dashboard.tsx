@@ -29,11 +29,9 @@ export const PasajeroDashboard: React.FC = () => {
         .select('*')
         .eq('pasajero_id', perfil.id)
         .in('estado', ['asignado', 'en_camino', 'llegue', 'iniciado'])
-        .single();
+        .maybeSingle();
 
-      if (errorActivo && errorActivo.code !== 'PGRST116') {
-        throw errorActivo;
-      }
+      if (errorActivo) throw errorActivo;
 
       if (viajeActivoData) {
         setViajeActivo(viajeActivoData);

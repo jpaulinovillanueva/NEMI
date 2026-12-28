@@ -7,6 +7,7 @@ export interface Perfil {
   foto_perfil: string | null;
   activo: boolean;
   region_id: string;
+  zona_habitual_id: string | null;
   creado_en: string;
   actualizado_en: string;
 }
@@ -40,6 +41,8 @@ export interface Vehiculo {
   tipo: string;
   placa: string;
   chasis: string;
+  capacidad_plazas: number | null;
+  capacidad_vigente_desde: string | null;
   foto_unidad: string | null;
   foto_chasis: string | null;
   activo: boolean;
@@ -69,9 +72,22 @@ export interface SolicitudViaje {
   destino_lng: number;
   destino_referencia: string;
   distancia_estimada: number;
-  tarifa_estimada: number;
-  estado: 'pendiente' | 'cancelada' | 'aceptada';
+  tarifa_estimada: number | null;
+  estado: 'pendiente' | 'ofertada' | 'cancelada' | 'aceptada' | 'rechazada';
   razon_cancelacion: string | null;
+  region_id: string | null;
+  zona_origen_id: string | null;
+  zona_destino_id: string | null;
+  plazas_ocupadas: number | null;
+  bebes_sin_plaza: number;
+  chofer_id: string | null;
+  turno_chofer_id: string | null;
+  vehiculo_id: string | null;
+  capacidad_efectiva: number | null;
+  precio_por_pasajero_propuesto: number | null;
+  fuente_precio: 'informado_chofer' | 'precio_habitual_chofer' | null;
+  precio_habitual_id: string | null;
+  idempotency_key: string | null;
   creado_en: string;
 }
 
@@ -95,6 +111,24 @@ export interface Viaje {
   tarifa_total: number;
   tarifa_chofer: number;
   tarifa_plataforma: number;
+  region_id: string | null;
+  zona_origen_id: string | null;
+  zona_destino_id: string | null;
+  vehiculo_id: string | null;
+  plazas_ocupadas: number | null;
+  bebes_sin_plaza: number | null;
+  capacidad_efectiva: number | null;
+  precio_por_pasajero: number | null;
+  incremento_nocturno_total: number | null;
+  total_acordado: number | null;
+  moneda: 'MXN' | null;
+  fuente_precio: 'informado_chofer' | 'precio_habitual_chofer' | null;
+  precio_habitual_id: string | null;
+  regla_precio_version: 'pasajero_v1' | null;
+  precio_acordado_en: string | null;
+  pago_confirmado_pasajero_en: string | null;
+  pago_confirmado_chofer_en: string | null;
+  pago_revertido_en: string | null;
   estado: 'pendiente' | 'asignado' | 'en_camino' | 'llegue' | 'iniciado' | 'completado' | 'cancelado';
   inicio_viaje: string | null;
   fin_viaje: string | null;
@@ -145,19 +179,20 @@ export interface Pedido {
   comercio_id: string;
   cliente_nombre: string;
   cliente_telefono: string;
-  productos: Array<{
-    producto_id: string;
+  cliente_lat: number;
+  cliente_lng: number;
+  cliente_referencia: string;
+  articulos: Array<{
+    nombre: string;
     cantidad: number;
-    precio_unitario: number;
+    precio?: number;
+    producto_id?: string;
+    precio_unitario?: number;
   }>;
-  total: number;
-  direccion_entrega: string;
-  lat_entrega: number;
-  lng_entrega: number;
+  total_pedido: number;
   repartidor_id: string | null;
-  estado: 'pendiente' | 'confirmado' | 'preparando' | 'listo' | 'en_camino' | 'entregado' | 'cancelado';
-  notas: string;
-  idempotency_key: string;
+  estado: 'pendiente' | 'confirmado' | 'preparando' | 'listo' | 'asignado' | 'recogido' | 'en_camino' | 'entregado' | 'cancelado';
+  metodo_pago: 'efectivo' | 'transferencia' | 'otro';
   creado_en: string;
   actualizado_en: string;
 }
@@ -167,22 +202,31 @@ export interface TurnoReparto {
   repartidor_id: string;
   inicio: string;
   fin: string | null;
-  estado: 'activo' | 'cerrado';
+  estado: 'activo' | 'pausado' | 'finalizado';
   creado_en: string;
   actualizado_en: string;
 }
 
 export interface Incidencia {
   id: string;
-  usuario_id: string;
-  tipo: 'acoso' | 'accidente' | 'cancelacion_injusta' | 'perdida' | 'otro';
+  region_id: string;
+  origen_id: string;
+  origen_tipo: 'pasajero' | 'chofer' | 'comercio' | 'repartidor';
+  tipo: 'viaje' | 'pedido' | 'seguridad' | 'otro';
   descripcion: string;
   viaje_id: string | null;
   pedido_id: string | null;
-  estado: 'abierta' | 'en_proceso' | 'resuelta' | 'cerrada';
+  fotos: string[];
+  estado: 'abierta' | 'en_revision' | 'resuelta' | 'cerrada';
   asignado_a: string | null;
   resolucion: string | null;
-  prioridad: 'baja' | 'media' | 'alta' | 'critica';
+  urgencia: 'baja' | 'media' | 'alta' | 'critica';
+  notas_soporte: Array<{
+    usuario_id: string;
+    usuario: string;
+    fecha: string;
+    contenido: string;
+  }>;
   creado_en: string;
   actualizado_en: string;
 }
@@ -200,25 +244,30 @@ export interface Calificacion {
 
 export interface SosEvento {
   id: string;
-  usuario_id: string;
-  region_id: string;
-  ubicacion_lat: number;
-  ubicacion_lng: number;
-  viaje_id: string | null;
-  descripcion: string;
-  estado: 'abierto' | 'atendido' | 'cerrado';
+  origen_id: string;
+  origen_tipo: 'pasajero' | 'chofer';
+  lat: number;
+  lng: number;
+  descripcion: string | null;
+  estado: 'abierto' | 'en_proceso' | 'cancelacion_solicitada' | 'resuelto' | 'cancelado';
+  resuelto_por: string | null;
+  fecha_resolucion: string | null;
+  notas_soporte: string | null;
   creado_en: string;
-  actualizado_en: string;
 }
 
 export interface CompartirViaje {
   id: string;
   viaje_id: string;
-  usuario_creador_id: string;
+  pasajero_id: string;
   token_acceso: string;
-  expira_en: string;
-  revocado: boolean;
+  expire_en: string;
+  accesos: number;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revocation_reason: string | null;
   creado_en: string;
+  actualizado_en: string;
 }
 
 export interface TokenDispositivo {
@@ -276,8 +325,25 @@ export interface Region {
   lng_centro: number;
   zoom_mapa: number;
   activo: boolean;
+  codigo: string | null;
+  pais: string;
+  zona_horaria: string;
+  operativa: boolean;
+  es_region_prueba: boolean;
+  vigente_desde: string;
   creado_en: string;
   actualizado_en: string;
+}
+
+export interface Zona {
+  id: string;
+  region_id: string;
+  nombre: string;
+  nombre_normalizado: string;
+  tipo_zona: 'colonia' | 'localidad' | 'zona_tarifaria' | 'comunidad' | 'barrio';
+  activa: boolean;
+  operativa: boolean;
+  es_sintetica: boolean;
 }
 
 export interface ConfiguracionRegional {
@@ -285,6 +351,7 @@ export interface ConfiguracionRegional {
   region_id: string;
   tarifa_base: number;
   tarifa_por_km: number;
+  max_pasajeros_cobrables: number | null;
   metodos_pago_permitidos: string[];
   documentos_requeridos: string[];
   vocabulario_local: Record<string, string>;

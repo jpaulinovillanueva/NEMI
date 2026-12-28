@@ -5,14 +5,28 @@ import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { Incidencia, SosEvento } from '../../types/database';
+import type { Incidencia } from '../../types/database';
+
+interface IncidenciaRegional extends Incidencia {
+  urgencia: 'baja' | 'media' | 'alta' | 'critica';
+}
+
+interface EventoSOSRegional {
+  id: string;
+  origen_id: string;
+  origen_tipo: 'pasajero' | 'chofer';
+  lat: number;
+  lng: number;
+  descripcion: string | null;
+  creado_en: string;
+}
 
 export const SoporteDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
-  const [incidencias, setIncidencias] = useState<Incidencia[]>([]);
-  const [sosEventos, setSosEventos] = useState<SosEvento[]>([]);
+  const [incidencias, setIncidencias] = useState<IncidenciaRegional[]>([]);
+  const [sosEventos, setSosEventos] = useState<EventoSOSRegional[]>([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,7 +42,7 @@ export const SoporteDashboard: React.FC = () => {
         .from('incidencias')
         .select('*')
         .or(`asignado_a.eq.${perfil.id},asignado_a.is.null`)
-        .order('prioridad', { ascending: false })
+        .order('urgencia', { ascending: false })
         .order('creado_en', { ascending: false })
         .limit(50);
 
@@ -39,7 +53,6 @@ export const SoporteDashboard: React.FC = () => {
       const { data: sos, error: err2 } = await supabase
         .from('sos_eventos')
         .select('*')
-        .eq('region_id', perfil.region_id)
         .order('creado_en', { ascending: false })
         .limit(20);
 
@@ -60,7 +73,7 @@ export const SoporteDashboard: React.FC = () => {
   if (cargando) return <Loading />;
 
   const incidenciasAbiertas = incidencias.filter(i => i.estado === 'abierta').length;
-  const sosAbiertos = sosEventos.filter(s => s.estado === 'abierto').length;
+  const sosAbiertos = sosEventos.length;
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -88,7 +101,7 @@ export const SoporteDashboard: React.FC = () => {
           <div className="bg-red-50 border-2 border-red-300 rounded-lg p-6">
             <h2 className="text-lg font-bold text-red-900 mb-4">🚨 Eventos SOS</h2>
             <div className="space-y-3">
-              {sosEventos.filter(s => s.estado === 'abierto').map(sos => (
+              {sosEventos.map(sos => (
                 <div
                   key={sos.id}
                   onClick={() => navigate(`/soporte/sos/${sos.id}`)}
@@ -129,12 +142,12 @@ export const SoporteDashboard: React.FC = () => {
                       <p className="text-xs text-gray-500">{new Date(incidencia.creado_en).toLocaleString()}</p>
                     </div>
                     <span className={`px-2 py-1 text-xs rounded font-semibold ${
-                      incidencia.prioridad === 'critica' ? 'bg-red-100 text-red-800' :
-                      incidencia.prioridad === 'alta' ? 'bg-orange-100 text-orange-800' :
-                      incidencia.prioridad === 'media' ? 'bg-yellow-100 text-yellow-800' :
+                      incidencia.urgencia === 'critica' ? 'bg-red-100 text-red-800' :
+                      incidencia.urgencia === 'alta' ? 'bg-orange-100 text-orange-800' :
+                      incidencia.urgencia === 'media' ? 'bg-yellow-100 text-yellow-800' :
                       'bg-blue-100 text-blue-800'
                     }`}>
-                      {incidencia.prioridad}
+                      {incidencia.urgencia}
                     </span>
                   </div>
                   <p className="text-sm text-gray-700 line-clamp-2">{incidencia.descripcion}</p>

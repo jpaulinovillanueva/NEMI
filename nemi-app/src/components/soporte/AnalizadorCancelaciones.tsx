@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { NavBar } from '../common/NavBar';
@@ -10,9 +11,7 @@ interface Cancelacion {
   tipo_usuario: string;
   motivo: string;
   fecha_cancelacion: string;
-  perfiles?: Array<{
-    nombre: string;
-  }>;
+  perfiles?: { nombre: string; tipo_usuario: string } | null;
 }
 
 interface EstadisticaCancelacion {
@@ -52,24 +51,40 @@ export const AnalizadorCancelaciones: React.FC = () => {
         .select(`
           id,
           usuario_id,
-          tipo_usuario,
+          tipo_servicio,
           motivo,
-          fecha_cancelacion,
-          perfiles!usuario_id(
-            nombre
+          creado_en,
+          perfiles!cancelaciones_usuario_id_fkey(
+            nombre,
+            tipo_usuario
           )
         `)
-        .gte('fecha_cancelacion', fechaLimite.toISOString());
+        .gte('creado_en', fechaLimite.toISOString());
 
       if (filtroTipo !== 'todas') {
-        query = query.eq('tipo_usuario', filtroTipo);
+        query = query.eq('perfiles.tipo_usuario', filtroTipo);
       }
 
-      const { data: cancelacionesData, error: cancelError } = await query.order('fecha_cancelacion', { ascending: false });
+      const { data, error: cancelError } = await query.order('creado_en', { ascending: false });
 
       if (cancelError) throw cancelError;
 
-      setCancelaciones((cancelacionesData || []) as unknown as Cancelacion[]);
+      const cancelacionesData = ((data || []) as unknown as Array<{
+        id: string;
+        usuario_id: string;
+        motivo: string;
+        creado_en: string;
+        perfiles?: { nombre: string; tipo_usuario: string } | null;
+      }>).map(cancelacion => ({
+        id: cancelacion.id,
+        usuario_id: cancelacion.usuario_id,
+        motivo: cancelacion.motivo,
+        fecha_cancelacion: cancelacion.creado_en,
+        tipo_usuario: cancelacion.perfiles?.tipo_usuario || 'desconocido',
+        perfiles: cancelacion.perfiles,
+      }));
+
+      setCancelaciones(cancelacionesData);
 
       // Calcular estadísticas
       const motivoCounts: Record<string, number> = {};
@@ -94,7 +109,7 @@ export const AnalizadorCancelaciones: React.FC = () => {
       (cancelacionesData || []).forEach(c => {
         if (!usuariosCancelaciones[c.usuario_id]) {
           usuariosCancelaciones[c.usuario_id] = {
-            nombre: (c.perfiles as any)?.[0]?.nombre || 'Usuario',
+            nombre: c.perfiles?.nombre || 'Usuario',
             count: 0,
           };
         }
@@ -160,11 +175,17 @@ export const AnalizadorCancelaciones: React.FC = () => {
         <div className="bg-white rounded-lg shadow-md p-6">
           <h1 className="text-3xl font-bold text-green-900 mb-2">📊 Análisis de Cancelaciones</h1>
           <p className="text-gray-600">Monitorea patrones y usuarios problemáticos</p>
+          <Link to="/soporte/casos-cancelacion" className="inline-block mt-3 underline text-green-900">
+            Revisar casos y viajes bloqueados
+          </Link>
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
             <p className="text-red-700 font-semibold">❌ {error}</p>
+            <button type="button" onClick={() => void cargarDatos()} className="mt-2 underline">
+              Reintentar
+            </button>
           </div>
         )}
 
@@ -174,8 +195,11 @@ export const AnalizadorCancelaciones: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-2">Período (días)</label>
+              <label htmlFor="cancellation-period" className="block text-sm font-bold text-gray-700 mb-2">
+                Período (días)
+              </label>
               <select
+                id="cancellation-period"
                 value={dias}
                 onChange={e => setDias(parseInt(e.target.value))}
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
@@ -188,8 +212,11 @@ export const AnalizadorCancelaciones: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-bold text-gray-700 mb-2">Tipo de Usuario</label>
+              <label htmlFor="cancellation-user-type" className="block text-sm font-bold text-gray-700 mb-2">
+                Tipo de Usuario
+              </label>
               <select
+                id="cancellation-user-type"
                 value={filtroTipo}
                 onChange={e => setFiltroTipo(e.target.value)}
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"

@@ -10,16 +10,21 @@ import type { Incidencia } from '../../types/database';
 interface IncidenciaConDetalles extends Incidencia {
   origen_nombre?: string;
   tipo_label?: string;
-  urgencia?: 'baja' | 'media' | 'alta' | 'critica';
 }
+
+type FiltroEstado = 'todas' | 'abiertas' | 'resueltas';
+type FiltroUrgencia = 'todas' | 'critica' | 'alta' | 'media' | 'baja';
+
+const FILTROS_ESTADO: FiltroEstado[] = ['todas', 'abiertas', 'resueltas'];
+const FILTROS_URGENCIA: FiltroUrgencia[] = ['todas', 'critica', 'alta', 'media', 'baja'];
 
 export const ListaIncidencias: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
   const [incidencias, setIncidencias] = useState<IncidenciaConDetalles[]>([]);
-  const [filtroEstado, setFiltroEstado] = useState<'todas' | 'abiertas' | 'resueltas'>('abiertas');
-  const [filtroUrgencia, setFiltroUrgencia] = useState<'todas' | 'critica' | 'alta' | 'media' | 'baja'>('todas');
+  const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>('abiertas');
+  const [filtroUrgencia, setFiltroUrgencia] = useState<FiltroUrgencia>('todas');
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,9 +52,6 @@ export const ListaIncidencias: React.FC = () => {
       if (filtroUrgencia !== 'todas') {
         query = query.eq('urgencia', filtroUrgencia);
       }
-
-      // Si es soporte regional, filtrar por región (en producción)
-      // Por ahora, obtenemos todas
 
       const { data, error: err } = await query.limit(100);
 
@@ -109,10 +111,10 @@ export const ListaIncidencias: React.FC = () => {
           <div>
             <label className="block text-sm font-semibold text-gray-800 mb-2">Estado</label>
             <div className="flex gap-2 flex-wrap">
-              {['todas', 'abiertas', 'resueltas'].map((est) => (
+              {FILTROS_ESTADO.map(est => (
                 <button
                   key={est}
-                  onClick={() => setFiltroEstado(est as any)}
+                  onClick={() => setFiltroEstado(est)}
                   className={`px-4 py-2 rounded font-semibold transition ${
                     filtroEstado === est
                       ? 'bg-green-900 text-white'
@@ -130,10 +132,10 @@ export const ListaIncidencias: React.FC = () => {
           <div>
             <label className="block text-sm font-semibold text-gray-800 mb-2">Urgencia</label>
             <div className="flex gap-2 flex-wrap">
-              {['todas', 'critica', 'alta', 'media', 'baja'].map((urg) => (
+              {FILTROS_URGENCIA.map(urg => (
                 <button
                   key={urg}
-                  onClick={() => setFiltroUrgencia(urg as any)}
+                  onClick={() => setFiltroUrgencia(urg)}
                   className={`px-4 py-2 rounded font-semibold text-sm transition ${
                     filtroUrgencia === urg
                       ? 'bg-green-900 text-white'
@@ -165,10 +167,11 @@ export const ListaIncidencias: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {incidencias.map(incidencia => (
-              <div
+              <button
+                type="button"
                 key={incidencia.id}
                 onClick={() => navigate(`/soporte/incidencia/${incidencia.id}`)}
-                className="bg-white p-4 rounded-lg shadow hover:shadow-lg cursor-pointer transition border-l-4 border-gray-400"
+                className="w-full text-left bg-white p-4 rounded-lg shadow hover:shadow-lg transition border-l-4 border-gray-400"
               >
                 <div className="flex justify-between items-start mb-2">
                   <div className="flex items-center gap-2">
@@ -194,7 +197,7 @@ export const ListaIncidencias: React.FC = () => {
                 <div className="flex justify-between items-center pt-2 border-t border-gray-200 text-sm">
                   <span className={`px-2 py-1 rounded text-xs font-semibold ${
                     incidencia.estado === 'abierta' ? 'bg-red-100 text-red-800' :
-                    incidencia.estado === 'en_proceso' ? 'bg-yellow-100 text-yellow-800' :
+                    incidencia.estado === 'en_revision' ? 'bg-yellow-100 text-yellow-800' :
                     incidencia.estado === 'resuelta' ? 'bg-green-100 text-green-800' :
                     'bg-gray-100 text-gray-800'
                   }`}>
@@ -204,7 +207,7 @@ export const ListaIncidencias: React.FC = () => {
                     <span className="text-gray-500">👤 Asignada</span>
                   )}
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}

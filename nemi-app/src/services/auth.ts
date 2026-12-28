@@ -1,8 +1,37 @@
 import { supabase } from '../config/supabase';
 import type { Perfil } from '../types/database';
+import {
+  useAuthStore,
+  useNotificacionStore,
+  useUbicacionStore,
+  useViajeStore,
+} from '../stores';
+
+export type RolRegistroPublico = Extract<Perfil['tipo_usuario'], 'pasajero' | 'chofer' | 'comercio' | 'repartidor'>;
+type PerfilEditable = Partial<Pick<Perfil, 'nombre' | 'telefono' | 'foto_perfil'>>;
+
+const ROLES_REGISTRO_PUBLICO: readonly RolRegistroPublico[] = [
+  'pasajero',
+  'chofer',
+  'comercio',
+  'repartidor',
+];
+const CAMPOS_PERFIL_EDITABLES = new Set(['nombre', 'telefono', 'foto_perfil']);
 
 export const authService = {
-  async registrarse(email: string, password: string, nombre: string, telefono: string, tipoUsuario: string, regionId: string) {
+  async registrarse(
+    email: string,
+    password: string,
+    nombre: string,
+    telefono: string,
+    tipoUsuario: RolRegistroPublico,
+    regionId: string,
+    zonaHabitualId: string | null = null,
+  ) {
+    if (!ROLES_REGISTRO_PUBLICO.includes(tipoUsuario)) {
+      throw new Error('Rol no permitido para registro público');
+    }
+
     const { data, error: signUpError } = await supabase.auth.signUp({
       email,
       password,
@@ -20,11 +49,13 @@ export const authService = {
 
     if (data.user) {
       const { error: profileError } = await supabase.from('perfiles').insert({
+        id: data.user.id,
         email,
         nombre,
         telefono,
         tipo_usuario: tipoUsuario,
         region_id: regionId,
+        zona_habitual_id: zonaHabitualId,
         activo: true,
       });
 
@@ -47,6 +78,11 @@ export const authService = {
   async cerrarSesion() {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
+
+    useAuthStore.getState().limpiar();
+    useViajeStore.getState().limpiar();
+    useUbicacionStore.setState({ ubicacion: null, rastreando: false, error: null });
+    useNotificacionStore.getState().limpiar();
   },
 
   async obtenerUsuarioActual() {
@@ -66,7 +102,12 @@ export const authService = {
     return data;
   },
 
-  async actualizarPerfil(userId: string, updates: Partial<Perfil>) {
+  async actualizarPerfil(userId: string, updates: PerfilEditable) {
+    const campos = Object.keys(updates);
+    if (!campos.length || campos.some(campo => !CAMPOS_PERFIL_EDITABLES.has(campo))) {
+      throw new Error('El perfil solo permite actualizar nombre, teléfono o foto');
+    }
+
     const { data, error } = await supabase
       .from('perfiles')
       .update(updates)

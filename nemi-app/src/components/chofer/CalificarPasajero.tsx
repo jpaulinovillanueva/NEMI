@@ -8,11 +8,10 @@ import { Loading } from '../common/States';
 
 interface ViajeConPasajero {
   id: string;
-  pasajero_id: string;
+  pasajeroPerfilId: string;
   estado: string;
-  precio_final: number;
-  fecha_fin: string;
-  calificacion_chofer?: number;
+  tarifa_total: number;
+  fin_viaje: string | null;
   pasajero?: {
     nombre: string;
     foto_perfil_url?: string;
@@ -30,35 +29,40 @@ export const CalificarPasajero: React.FC = () => {
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
-  const [yaCalificado, setYaCalificado] = useState(false);
+  const [calificacionId, setCalificacionId] = useState<string | null>(null);
 
   const cargarViaje = useCallback(async () => {
     try {
       setLoading(true);
       setError('');
 
-      // Obtener viaje con datos del pasajero
+      const { data: chofer, error: choferError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario?.id)
+        .maybeSingle();
+
+      if (choferError) throw choferError;
+      if (!chofer) throw new Error('No tienes permiso para calificar este viaje');
+
       const { data: viajeData, error: viajeError } = await supabase
         .from('viajes')
         .select(`
           id,
           pasajero_id,
           estado,
-          precio_final,
-          fecha_fin,
-          calificacion_chofer,
-          perfiles!pasajero_id(
-            nombre,
-            foto_perfil_url
+          tarifa_total,
+          fin_viaje,
+          pasajeros(
+            perfil_id,
+            perfiles(nombre, foto_perfil_url)
           )
         `)
         .eq('id', viajeId)
-        .eq('chofer_id', usuario?.id)
-        .single();
+        .eq('chofer_id', chofer.id)
+        .maybeSingle();
 
-      if (viajeError) {
-        throw new Error('No encontramos el viaje');
-      }
+      if (viajeError) throw viajeError;
 
       if (!viajeData) {
         throw new Error('No tienes permiso para calificar este viaje');
@@ -68,25 +72,38 @@ export const CalificarPasajero: React.FC = () => {
         throw new Error('Solo puedes calificar viajes completados');
       }
 
-      // Transformar datos
+      const pasajeros = viajeData.pasajeros as Array<{
+        perfil_id: string;
+        perfiles: Array<{ nombre: string; foto_perfil_url?: string }>;
+      }> | null;
+      const pasajero = pasajeros?.[0];
+      if (!pasajero?.perfil_id) throw new Error('No encontramos los datos del pasajero');
+
       const viajeTransformado: ViajeConPasajero = {
         id: viajeData.id,
-        pasajero_id: viajeData.pasajero_id,
+        pasajeroPerfilId: pasajero.perfil_id,
         estado: viajeData.estado,
-        precio_final: viajeData.precio_final,
-        fecha_fin: viajeData.fecha_fin,
-        calificacion_chofer: viajeData.calificacion_chofer,
-        pasajero: (viajeData.perfiles as any)?.[0] || {
+        tarifa_total: viajeData.tarifa_total,
+        fin_viaje: viajeData.fin_viaje,
+        pasajero: pasajero.perfiles?.[0] || {
           nombre: 'Pasajero',
         },
       };
 
       setViaje(viajeTransformado);
 
-      // Verificar si ya fue calificado
-      if (viajeTransformado.calificacion_chofer) {
-        setCalificacion(viajeTransformado.calificacion_chofer);
-        setYaCalificado(true);
+      const { data: calificacionExistente, error: calificacionError } = await supabase
+        .from('calificaciones')
+        .select('id, puntuacion, comentario')
+        .eq('viaje_id', viajeData.id)
+        .eq('origen_id', usuario?.id)
+        .maybeSingle();
+
+      if (calificacionError) throw calificacionError;
+      if (calificacionExistente) {
+        setCalificacionId(calificacionExistente.id);
+        setCalificacion(calificacionExistente.puntuacion);
+        setComentario(calificacionExistente.comentario || '');
       }
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error cargando viaje';
@@ -98,7 +115,11 @@ export const CalificarPasajero: React.FC = () => {
   }, [usuario, viajeId]);
 
   useEffect(() => {
-    if (!usuario || !viajeId) return;
+    if (!usuario || !viajeId) {
+      setError('No encontramos el viaje o no tienes permiso para verlo.');
+      setLoading(false);
+      return;
+    }
     cargarViaje();
   }, [usuario, viajeId, cargarViaje]);
 
@@ -106,61 +127,36 @@ export const CalificarPasajero: React.FC = () => {
     e.preventDefault();
     setError('');
 
-    if (!usuario || !viaje) return;
+    if (!usuario || !viaje || enviando) return;
 
     if (calificacion < 1 || calificacion > 5) {
       setError('Calificación debe estar entre 1 y 5');
       return;
     }
 
+    setShowConfirm(true);
+  };
+
+  const registrarCalificacion = async () => {
+    if (!usuario || !viaje || enviando) return;
     setEnviando(true);
 
     try {
-      // Registrar calificación
-      const { error: calificacionError } = await supabase
-        .from('calificaciones')
-        .upsert([
-          {
-            viaje_id: viaje.id,
-            calificador_id: usuario.id,
-            calificado_id: viaje.pasajero_id,
-            tipo_relacion: 'chofer_pasajero',
-            calificacion: calificacion,
-            comentario: comentario.trim() || null,
-            fecha_registro: new Date().toISOString(),
-          },
-        ], {
-          onConflict: 'viaje_id,calificador_id',
-        });
+      const payload = {
+        origen_tipo: 'chofer',
+        origen_id: usuario.id,
+        destino_tipo: 'pasajero',
+        destino_id: viaje.pasajeroPerfilId,
+        puntuacion: calificacion,
+        comentario: comentario.trim() || null,
+        viaje_id: viaje.id,
+      };
+
+      const { error: calificacionError } = calificacionId
+        ? await supabase.from('calificaciones').update(payload).eq('id', calificacionId)
+        : await supabase.from('calificaciones').insert(payload);
 
       if (calificacionError) throw calificacionError;
-
-      // Actualizar viaje con calificación
-      const { error: updateError } = await supabase
-        .from('viajes')
-        .update({
-          calificacion_chofer: calificacion,
-          comentario_chofer: comentario.trim() || null,
-        })
-        .eq('id', viaje.id);
-
-      if (updateError) throw updateError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            tipo_evento: 'calificacion_registro',
-            detalles: {
-              viaje_id: viaje.id,
-              pasajero_id: viaje.pasajero_id,
-              calificacion: calificacion,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
 
       navigate('/chofer/dashboard', {
         state: { calificacionRegistrada: true },
@@ -221,7 +217,7 @@ export const CalificarPasajero: React.FC = () => {
           </div>
         )}
 
-        {yaCalificado && (
+        {calificacionId && (
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
             <p className="text-blue-700 font-semibold">ℹ️ Ya calificaste este viaje. Puedes actualizar tu calificación.</p>
           </div>
@@ -257,6 +253,8 @@ export const CalificarPasajero: React.FC = () => {
                   type="button"
                   onClick={() => setCalificacion(star)}
                   disabled={enviando}
+                  aria-label={`Calificar con ${star} ${star === 1 ? 'estrella' : 'estrellas'}`}
+                  aria-pressed={star === calificacion}
                   className={`text-5xl transition transform hover:scale-110 ${
                     star <= calificacion ? 'text-yellow-400' : 'text-gray-300'
                   }`}
@@ -281,10 +279,11 @@ export const CalificarPasajero: React.FC = () => {
 
           {/* Comentario */}
           <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">
+            <label htmlFor="rating-comment" className="block text-sm font-bold text-gray-700 mb-2">
               Comentario (Opcional)
             </label>
             <textarea
+              id="rating-comment"
               value={comentario}
               onChange={e => setComentario(e.target.value)}
               placeholder="Cuéntanos sobre la experiencia... ¿Fue puntual? ¿Cómodo el vehículo?"
@@ -299,7 +298,6 @@ export const CalificarPasajero: React.FC = () => {
           <button
             type="submit"
             disabled={enviando}
-            onClick={() => setShowConfirm(true)}
             className="w-full bg-green-900 text-white font-bold py-3 rounded-lg hover:bg-green-800 transition disabled:opacity-50"
           >
             {enviando ? '⏳ Enviando...' : '✅ Enviar Calificación'}
@@ -310,10 +308,9 @@ export const CalificarPasajero: React.FC = () => {
         <div className="bg-white rounded-lg shadow-md p-6">
           <h3 className="text-lg font-bold text-gray-800 mb-4">📋 Resumen del Viaje</h3>
           <div className="space-y-2 text-gray-700">
-            <p><strong>ID Viaje:</strong> {viaje.id.slice(0, 8)}</p>
-            <p><strong>Tarifa:</strong> ${viaje.precio_final?.toFixed(2) || '0.00'}</p>
+            <p><strong>Tarifa:</strong> ${viaje.tarifa_total.toFixed(2)}</p>
             <p><strong>Estado:</strong> {viaje.estado}</p>
-            <p><strong>Finalizado:</strong> {new Date(viaje.fecha_fin).toLocaleString()}</p>
+            <p><strong>Finalizado:</strong> {viaje.fin_viaje ? new Date(viaje.fin_viaje).toLocaleString() : 'No disponible'}</p>
           </div>
         </div>
       </div>
@@ -323,11 +320,9 @@ export const CalificarPasajero: React.FC = () => {
         mostrar={showConfirm}
         titulo="Confirmar Calificación"
         mensaje={`¿Enviar calificación de ${calificacion} estrellas para ${viaje.pasajero?.nombre}?`}
-        onConfirmar={() => {
-          const form = document.querySelector('form') as HTMLFormElement;
-          if (form) form.dispatchEvent(new Event('submit', { bubbles: true }));
-        }}
+        onConfirmar={registrarCalificacion}
         onCancelar={() => setShowConfirm(false)}
+        cargando={enviando}
       />
     </div>
   );

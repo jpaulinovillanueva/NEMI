@@ -1,420 +1,300 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
-import { ConfirmModal } from '../common/ConfirmModal';
-
-interface VehiculoRegistro {
-  placa: string;
-  tipo: string;
-  modelo: string;
-  color: string;
-  numero_chasis: string;
-  numero_serie?: string;
-  capacidad_personas: number;
-  relacion_vehiculo: 'solo_yo' | 'compartida' | 'rentada' | 'familiar' | 'trabajo' | 'temporal';
-  foto_vehiculo_url?: string;
-  foto_chasis_url?: string;
-}
 
 const TIPOS_VEHICULO = [
-  { id: 'mototaxi', label: '🛵 Mototaxi', capacidad: 2 },
-  { id: 'moto', label: '🏍️ Motocicleta', capacidad: 2 },
-  { id: 'camioneta', label: '🚙 Camioneta', capacidad: 4 },
-  { id: 'combi', label: '🚐 Combi/Minibús', capacidad: 8 },
-  { id: 'carro', label: '🚗 Carro', capacidad: 5 },
-];
+  { id: 'mototaxi', label: 'Mototaxi' },
+  { id: 'moto', label: 'Motocicleta' },
+  { id: 'camioneta', label: 'Camioneta' },
+  { id: 'combi', label: 'Combi/Minibús' },
+  { id: 'carro', label: 'Carro' },
+] as const;
 
 const RELACIONES_VEHICULO = [
-  { id: 'solo_yo', label: '👤 Solo yo' },
-  { id: 'compartida', label: '👥 Compartida (turnos)' },
-  { id: 'rentada', label: '🔑 Rentada' },
-  { id: 'familiar', label: '👨‍👩‍👦 Familiar' },
-  { id: 'trabajo', label: '💼 De trabajo' },
-  { id: 'temporal', label: '⏰ Temporal' },
-];
+  { id: 'solo_yo', label: 'Solo yo' },
+  { id: 'compartida', label: 'Compartida (turnos)' },
+  { id: 'rentada', label: 'Rentada' },
+  { id: 'familiar', label: 'Familiar' },
+  { id: 'trabajo', label: 'De trabajo' },
+  { id: 'temporal', label: 'Temporal' },
+] as const;
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+}
 
 export const RegistroVehiculo: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [showConfirm, setShowConfirm] = useState(false);
-  const fotoVehiculoRef = useRef<HTMLInputElement>(null);
-  const fotoChasísRef = useRef<HTMLInputElement>(null);
-
-  const [form, setForm] = useState<VehiculoRegistro>({
-    placa: '',
-    tipo: 'mototaxi',
-    modelo: '',
-    color: '',
-    numero_chasis: '',
-    numero_serie: '',
-    capacidad_personas: 2,
-    relacion_vehiculo: 'solo_yo',
+  const regionId = useAuthStore(state => state.regionId);
+  const [tipo, setTipo] = useState<(typeof TIPOS_VEHICULO)[number]['id']>('mototaxi');
+  const [placa, setPlaca] = useState('');
+  const [chasis, setChasis] = useState('');
+  const [capacidadPlazas, setCapacidadPlazas] = useState(1);
+  const [tipoRelacion, setTipoRelacion] = useState<(typeof RELACIONES_VEHICULO)[number]['id']>('solo_yo');
+  const [capacidadMaxima, setCapacidadMaxima] = useState<number | null>(null);
+  const [fotos, setFotos] = useState<{ vehiculo: string | null; chasis: string | null }>({
+    vehiculo: null,
+    chasis: null,
   });
+  const [loadingLimit, setLoadingLimit] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const [fotosBase64, setFotosBase64] = useState<{
-    vehiculo?: string;
-    chasis?: string;
-  }>({});
+  useEffect(() => {
+    let active = true;
+    const cargarCapacidad = async () => {
+      if (!regionId) {
+        setError('Tu perfil no tiene una región asignada.');
+        setLoadingLimit(false);
+        return;
+      }
+      setLoadingLimit(true);
+      setError(null);
+      try {
+        const [{ data: regional, error: regionalError }, { data: vehicular, error: vehicleError }] = await Promise.all([
+          supabase
+            .from('configuracion_regional')
+            .select('max_pasajeros_cobrables')
+            .eq('region_id', regionId)
+            .single(),
+          supabase
+            .from('configuracion_capacidad_regional')
+            .select('capacidad_maxima_plazas')
+            .eq('region_id', regionId)
+            .eq('tipo_vehiculo', tipo)
+            .is('vigente_hasta', null)
+            .order('vigente_desde', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        if (regionalError) throw regionalError;
+        if (vehicleError) throw vehicleError;
+        const max = Math.min(
+          regional?.max_pasajeros_cobrables ?? 0,
+          vehicular?.capacidad_maxima_plazas ?? 0,
+        );
+        if (max < 1) throw new Error('No hay capacidad autorizada para este tipo de vehículo en tu región.');
+        if (!active) return;
+        setCapacidadMaxima(max);
+        setCapacidadPlazas(current => Math.min(current, max));
+      } catch (caught) {
+        if (active) {
+          setCapacidadMaxima(null);
+          setError(getErrorMessage(caught));
+        }
+      } finally {
+        if (active) setLoadingLimit(false);
+      }
+    };
+    void cargarCapacidad();
+    return () => {
+      active = false;
+    };
+  }, [regionId, tipo]);
 
-  const handleFotoChange = async (e: React.ChangeEvent<HTMLInputElement>, tipo: 'vehiculo' | 'chasis') => {
-    const file = e.target.files?.[0];
+  const handleFotoChange = (event: React.ChangeEvent<HTMLInputElement>, field: 'vehiculo' | 'chasis') => {
+    const file = event.target.files?.[0];
     if (!file) return;
-
-    // Validar tamaño (<5MB)
     if (file.size > 5 * 1024 * 1024) {
-      setError('La foto debe pesar menos de 5MB');
+      setError('La foto debe pesar menos de 5 MB.');
       return;
     }
-
-    // Validar tipo
     if (!file.type.startsWith('image/')) {
-      setError('El archivo debe ser una imagen');
+      setError('El archivo debe ser una imagen.');
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
-      const base64 = evt.target?.result as string;
-      setFotosBase64(prev => ({
-        ...prev,
-        [tipo]: base64,
-      }));
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFotos(current => ({ ...current, [field]: reader.result }));
+      }
     };
+    reader.onerror = () => setError('No se pudo leer la imagen seleccionada.');
     reader.readAsDataURL(file);
   };
 
-  const subirFoto = async (base64: string, tipo: 'vehiculo' | 'chasis'): Promise<string | null> => {
-    if (!usuario || !base64) return null;
+  const subirFoto = async (dataUrl: string | null, kind: 'vehiculo' | 'chasis'): Promise<string | null> => {
+    if (!dataUrl || !usuario) return null;
+    const blob = await (await fetch(dataUrl)).blob();
+    const path = `${usuario.id}/${crypto.randomUUID()}-${kind}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from('fotos-vehiculo')
+      .upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: false });
+    if (uploadError) throw uploadError;
 
-    try {
-      const fileName = `${usuario.id}-${tipo}-${Date.now()}.jpg`;
-      const bucket = 'fotos-vehiculo';
-
-      const response = await fetch(base64);
-      const blob = await response.blob();
-
-      const { error: uploadError } = await supabase.storage
-        .from(bucket)
-        .upload(fileName, blob, {
-          contentType: 'image/jpeg',
-          upsert: false,
-        });
-
-      if (uploadError) {
-        console.error(`Error subiendo foto ${tipo}:`, uploadError);
-        return null;
-      }
-
-      // Generar URL firmada (1 hora de duración)
-      const { data: signedData } = await supabase.storage
-        .from(bucket)
-        .createSignedUrl(fileName, 3600);
-
-      return signedData?.signedUrl || null;
-    } catch (err) {
-      console.error(`Error en subirFoto ${tipo}:`, err);
-      return null;
-    }
+    const { data, error: signedUrlError } = await supabase.storage
+      .from('fotos-vehiculo')
+      .createSignedUrl(path, 3600);
+    if (signedUrlError) throw signedUrlError;
+    return data.signedUrl;
   };
 
-  const validarFormulario = (): boolean => {
-    if (!form.placa.trim()) {
-      setError('La placa es obligatoria');
-      return false;
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!usuario || !regionId) {
+      setError('Se requiere una sesión de chofer con región asignada.');
+      return;
     }
-
-    if (!form.numero_chasis.trim()) {
-      setError('El número de chasis es obligatorio');
-      return false;
+    if (!placa.trim() || !chasis.trim()) {
+      setError('La placa y el número de chasis son obligatorios.');
+      return;
     }
-
-    if (!form.modelo.trim()) {
-      setError('El modelo es obligatorio');
-      return false;
+    if (!capacidadMaxima || capacidadPlazas < 1 || capacidadPlazas > capacidadMaxima) {
+      setError('La capacidad debe respetar el límite vigente para tu región y vehículo.');
+      return;
     }
-
-    if (!form.color.trim()) {
-      setError('El color es obligatorio');
-      return false;
-    }
-
-    return true;
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-
-    if (!validarFormulario()) return;
 
     setLoading(true);
-
+    setError(null);
+    let uploadedPaths: string[] = [];
     try {
-      // Subir fotos si existen
-      let fotoVehiculoUrl: string | null = null;
-      let fotoChasísUrl: string | null = null;
-
-      if (fotosBase64.vehiculo) {
-        fotoVehiculoUrl = await subirFoto(fotosBase64.vehiculo, 'vehiculo');
-      }
-
-      if (fotosBase64.chasis) {
-        fotoChasísUrl = await subirFoto(fotosBase64.chasis, 'chasis');
-      }
-
-      // Registrar vehículo en base de datos
-      const { data: vehiculo, error: vehiculoError } = await supabase
-        .from('vehiculos')
-        .insert([
-          {
-            usuario_id: usuario?.id,
-            placa: form.placa.toUpperCase(),
-            tipo: form.tipo,
-            modelo: form.modelo,
-            color: form.color,
-            numero_chasis: form.numero_chasis,
-            numero_serie: form.numero_serie || null,
-            capacidad_personas: form.capacidad_personas,
-            foto_vehiculo_url: fotoVehiculoUrl,
-            foto_chasis_url: fotoChasísUrl,
-            estado: 'activo',
-            fecha_registro: new Date().toISOString(),
-          },
-        ])
-        .select()
-        .single();
-
-      if (vehiculoError) {
-        throw new Error(`Error registrando vehículo: ${vehiculoError.message}`);
-      }
-
-      // Crear relación persona-vehículo
-      const { error: relacionError } = await supabase
-        .from('persona_vehiculo')
-        .insert([
-          {
-            usuario_id: usuario?.id,
-            vehiculo_id: vehiculo.id,
-            relacion: form.relacion_vehiculo,
-            es_propietario: form.relacion_vehiculo === 'solo_yo',
-            fecha_vinculacion: new Date().toISOString(),
-          },
-        ]);
-
-      if (relacionError) {
-        throw new Error(`Error vinculando vehículo: ${relacionError.message}`);
-      }
-
-      // Ir a seleccionar vehículo o dashboard
-      navigate('/chofer/seleccionar-vehiculo', {
-        state: { vehiculoId: vehiculo.id },
+      const [fotoVehiculo, fotoChasis] = await Promise.all([
+        subirFoto(fotos.vehiculo, 'vehiculo'),
+        subirFoto(fotos.chasis, 'chasis'),
+      ]);
+      uploadedPaths = [fotoVehiculo, fotoChasis].filter((path): path is string => path !== null);
+      const { data: vehicle, error: vehicleError } = await supabase.rpc('registrar_vehiculo_chofer', {
+        p_region_id: regionId,
+        p_tipo: tipo,
+        p_placa: placa,
+        p_chasis: chasis,
+        p_capacidad_plazas: capacidadPlazas,
+        p_tipo_relacion: tipoRelacion,
+        p_foto_unidad: fotoVehiculo,
+        p_foto_chasis: fotoChasis,
       });
-    } catch (err) {
-      const mensaje = err instanceof Error ? err.message : 'Error registrando vehículo';
-      setError(mensaje);
-      console.error('Error:', err);
+      if (vehicleError) throw vehicleError;
+      if (!vehicle) throw new Error('El vehículo no fue guardado.');
+      navigate('/chofer/seleccionar-vehiculo');
+    } catch (caught) {
+      if (uploadedPaths.length) {
+        const { error: cleanupError } = await supabase.storage
+          .from('fotos-vehiculo')
+          .remove(uploadedPaths.map((url) => {
+            const marker = '/fotos-vehiculo/';
+            const pathStart = url.indexOf(marker);
+            return pathStart >= 0 ? url.slice(pathStart + marker.length).split('?')[0] : '';
+          }).filter(Boolean));
+        if (cleanupError) console.error('No se pudieron limpiar las fotos sin vehículo asociado:', cleanupError);
+      }
+      setError(getErrorMessage(caught));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="bg-gray-50 min-h-screen">
-      <NavBar titulo="Registrar Vehículo" />
+    <div className="min-h-screen bg-gray-50">
+      <NavBar titulo="Registrar vehículo" />
+      <div className="mx-auto max-w-2xl space-y-6 p-4">
+        <section className="rounded-lg bg-white p-6 shadow-md">
+          <h1 className="text-2xl font-bold text-green-900">Datos del vehículo</h1>
+          <p className="mt-2 text-sm text-gray-600">
+            La capacidad declarada se valida con el límite vigente de tu región. No agregues bebés sin plaza a la capacidad cobrable.
+          </p>
+        </section>
 
-      <div className="max-w-2xl mx-auto p-4 space-y-6">
-        {/* Header */}
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h1 className="text-3xl font-bold text-green-900 mb-2">Registra tu Vehículo</h1>
-          <p className="text-gray-600">Esta información aparecerá en tu perfil de chofer</p>
-        </div>
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-800">{error}</div>}
 
-        {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-            <p className="text-red-700 font-semibold">❌ {error}</p>
-          </div>
-        )}
+        <form onSubmit={event => void handleSubmit(event)} className="space-y-5 rounded-lg bg-white p-6 shadow-md">
+          <label className="block text-sm font-bold text-gray-700">
+            Tipo de vehículo
+            <select
+              value={tipo}
+              onChange={event => setTipo(event.target.value as (typeof TIPOS_VEHICULO)[number]['id'])}
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={loading}
+            >
+              {TIPOS_VEHICULO.map(vehicleType => <option key={vehicleType.id} value={vehicleType.id}>{vehicleType.label}</option>)}
+            </select>
+          </label>
 
-        <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow-md p-6 space-y-6">
-          {/* Tipo de vehículo */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Tipo de Vehículo</label>
-            <div className="grid grid-cols-2 gap-2">
-              {TIPOS_VEHICULO.map(tipo => (
-                <button
-                  key={tipo.id}
-                  type="button"
-                  onClick={() => {
-                    setForm({ ...form, tipo: tipo.id, capacidad_personas: tipo.capacidad });
-                  }}
-                  className={`p-3 rounded-lg border-2 font-semibold text-center transition ${
-                    form.tipo === tipo.id
-                      ? 'border-green-900 bg-green-50 text-green-900'
-                      : 'border-gray-200 bg-white text-gray-700 hover:border-green-900'
-                  }`}
-                >
-                  {tipo.label}
-                </button>
+          <label className="block text-sm font-bold text-gray-700">
+            Placa
+            <input
+              value={placa}
+              onChange={event => setPlaca(event.target.value.toUpperCase())}
+              maxLength={20}
+              required
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={loading}
+            />
+          </label>
+
+          <label className="block text-sm font-bold text-gray-700">
+            Número de chasis
+            <input
+              value={chasis}
+              onChange={event => setChasis(event.target.value)}
+              maxLength={50}
+              required
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={loading}
+            />
+          </label>
+
+          <label className="block text-sm font-bold text-gray-700">
+            Capacidad de plazas cobrables
+            <select
+              value={capacidadPlazas}
+              onChange={event => setCapacidadPlazas(Number(event.target.value))}
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={loading || loadingLimit || !capacidadMaxima}
+            >
+              {Array.from({ length: capacidadMaxima ?? 0 }, (_, index) => index + 1).map(capacity => (
+                <option key={capacity} value={capacity}>{capacity}</option>
               ))}
-            </div>
-          </div>
+            </select>
+            <span className="mt-1 block font-normal text-gray-500">
+              {loadingLimit ? 'Cargando capacidad vigente...' : `Máximo permitido: ${capacidadMaxima ?? 'no disponible'}`}
+            </span>
+          </label>
 
-          {/* Placa */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Placa</label>
-            <input
-              type="text"
-              value={form.placa}
-              onChange={e => setForm({ ...form, placa: e.target.value.toUpperCase() })}
-              placeholder="ABC-1234"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
-              disabled={loading}
-            />
-          </div>
-
-          {/* Modelo */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Modelo/Año</label>
-            <input
-              type="text"
-              value={form.modelo}
-              onChange={e => setForm({ ...form, modelo: e.target.value })}
-              placeholder="2020"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
-              disabled={loading}
-            />
-          </div>
-
-          {/* Color */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Color</label>
-            <input
-              type="text"
-              value={form.color}
-              onChange={e => setForm({ ...form, color: e.target.value })}
-              placeholder="Rojo"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
-              disabled={loading}
-            />
-          </div>
-
-          {/* Número de chasis */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Número de Chasis</label>
-            <input
-              type="text"
-              value={form.numero_chasis}
-              onChange={e => setForm({ ...form, numero_chasis: e.target.value })}
-              placeholder="Número de chasis completo"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
-              disabled={loading}
-            />
-          </div>
-
-          {/* Número de serie (opcional) */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Número de Serie (Opcional)</label>
-            <input
-              type="text"
-              value={form.numero_serie || ''}
-              onChange={e => setForm({ ...form, numero_serie: e.target.value })}
-              placeholder="Si aplica"
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-900 outline-none"
-              disabled={loading}
-            />
-          </div>
-
-          {/* Relación con vehículo */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Tu Relación con el Vehículo</label>
-            <div className="space-y-2">
-              {RELACIONES_VEHICULO.map(rel => (
-                <label key={rel.id} className="flex items-center gap-3 p-3 border border-gray-200 rounded-lg cursor-pointer hover:bg-gray-50">
+          <fieldset>
+            <legend className="mb-2 text-sm font-bold text-gray-700">Relación con el vehículo</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {RELACIONES_VEHICULO.map(relation => (
+                <label key={relation.id} className="flex items-center gap-2 rounded border border-gray-200 p-3">
                   <input
                     type="radio"
                     name="relacion"
-                    value={rel.id}
-                    checked={form.relacion_vehiculo === rel.id}
-                    onChange={e => setForm({ ...form, relacion_vehiculo: e.target.value as any })}
+                    value={relation.id}
+                    checked={tipoRelacion === relation.id}
+                    onChange={() => setTipoRelacion(relation.id)}
                     disabled={loading}
-                    className="w-4 h-4"
                   />
-                  <span className="text-gray-700">{rel.label}</span>
+                  {relation.label}
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
 
-          {/* Foto de vehículo */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Foto del Vehículo (Opcional)</label>
-            <input
-              ref={fotoVehiculoRef}
-              type="file"
-              accept="image/*"
-              onChange={e => handleFotoChange(e, 'vehiculo')}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg"
-              disabled={loading}
-            />
-            {fotosBase64.vehiculo && (
-              <div className="mt-2">
-                <img
-                  src={fotosBase64.vehiculo}
-                  alt="Preview"
-                  className="max-w-xs max-h-48 rounded-lg"
-                />
-              </div>
-            )}
-          </div>
+          <label className="block text-sm font-bold text-gray-700">
+            Foto del vehículo (opcional)
+            <input type="file" accept="image/*" onChange={event => handleFotoChange(event, 'vehiculo')} disabled={loading} className="mt-1 block w-full" />
+          </label>
+          {fotos.vehiculo && <img src={fotos.vehiculo} alt="Vista previa del vehículo" className="max-h-48 rounded-lg" />}
 
-          {/* Foto de chasis */}
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Foto del Chasis (Opcional)</label>
-            <input
-              ref={fotoChasísRef}
-              type="file"
-              accept="image/*"
-              onChange={e => handleFotoChange(e, 'chasis')}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg"
-              disabled={loading}
-            />
-            {fotosBase64.chasis && (
-              <div className="mt-2">
-                <img
-                  src={fotosBase64.chasis}
-                  alt="Preview"
-                  className="max-w-xs max-h-48 rounded-lg"
-                />
-              </div>
-            )}
-          </div>
+          <label className="block text-sm font-bold text-gray-700">
+            Foto del chasis (opcional)
+            <input type="file" accept="image/*" onChange={event => handleFotoChange(event, 'chasis')} disabled={loading} className="mt-1 block w-full" />
+          </label>
+          {fotos.chasis && <img src={fotos.chasis} alt="Vista previa del chasis" className="max-h-48 rounded-lg" />}
 
-          {/* Botón submit */}
           <button
             type="submit"
-            disabled={loading}
-            onClick={() => setShowConfirm(true)}
-            className="w-full bg-green-900 text-white font-bold py-3 rounded-lg hover:bg-green-800 transition disabled:opacity-50"
+            disabled={loading || loadingLimit || !capacidadMaxima}
+            className="w-full rounded-lg bg-green-900 py-3 font-bold text-white hover:bg-green-800 disabled:opacity-50"
           >
-            {loading ? '⏳ Registrando...' : '✅ Registrar Vehículo'}
+            {loading ? 'Guardando vehículo...' : 'Registrar vehículo'}
           </button>
         </form>
       </div>
-
-      <ConfirmModal
-        mostrar={showConfirm}
-        titulo="Confirmar Registro"
-        mensaje="¿Registrar este vehículo? Podrás usar este vehículo para tus viajes como chofer."
-        onConfirmar={() => {
-          const form = document.querySelector('form') as HTMLFormElement;
-          if (form) form.dispatchEvent(new Event('submit', { bubbles: true }));
-        }}
-        onCancelar={() => setShowConfirm(false)}
-      />
     </div>
   );
 };

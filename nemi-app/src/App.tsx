@@ -1,127 +1,115 @@
-import { useEffect } from 'react';
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './hooks';
-import { useAuthStore, useNotificacionStore } from './stores';
-import { authService } from './services/auth';
-import { notificationService } from './services/notifications/notification';
-import { syncManager } from './services/sync';
-import { offlineDb } from './services/offline/database';
+import { useAuthStore } from './stores';
 import { rolService } from './services/rol';
+import {
+  useNotificationInitialization,
+  useOfflineDatabaseInitialization,
+  useProfileInitialization,
+  useSyncManagerLifecycle,
+} from './hooks/useAppInitialization';
 
 // Componentes comunes
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { CentroNotificaciones } from './components/common/CentroNotificaciones';
+import { OfflineSyncStatus } from './components/common/OfflineSyncStatus';
 import { ProtectedRoute } from './components/common/ProtectedRoute';
-import { Loading } from './components/common/States';
+import { ErrorState, Loading } from './components/common/States';
 
-// Auth
-import { RegistroForm } from './components/auth/RegistroForm';
-
-// Pasajero
-import { PasajeroDashboard } from './components/pasajero/Dashboard';
-import { MisViajesPasajero } from './components/pasajero/MisViajes';
-import { VijajeActivo } from './components/pasajero/VijajeActivo';
-import { SolicitudCancelacion } from './components/pasajero/SolicitudCancelacion';
-import { CalificacionChofer } from './components/pasajero/CalificacionChofer';
-import { CompartirViaje } from './components/pasajero/CompartirViaje';
-import { ReportarIncidencia } from './components/pasajero/ReportarIncidencia';
-import { SOS } from './components/pasajero/SOS';
-
-// Chofer
-import { ChoferDashboard } from './components/chofer/Dashboard';
-import { SolicitudesDisponibles } from './components/chofer/SolicitudesDisponibles';
-import { ViajeEnProgreso } from './components/chofer/ViajeEnProgreso';
-import { RegistroVehiculo } from './components/chofer/RegistroVehiculo';
-import { SeleccionVehiculo } from './components/chofer/SeleccionVehiculo';
-import { TurnoChofer } from './components/chofer/TurnoChofer';
-import { CerrarTurno } from './components/chofer/CerrarTurno';
-import { CalificarPasajero } from './components/chofer/CalificarPasajero';
-import { HistorialChofer } from './components/chofer/HistorialChofer';
-
-// Comercio
-import { ComercialoDashboard } from './components/comercio/Dashboard';
-import { RegistroComercio } from './components/comercio/RegistroComercio';
-import { GestionProductos } from './components/comercio/GestionProductos';
-import { PedidosRecibidos } from './components/comercio/PedidosRecibidos';
-import { PedidoDetalle } from './components/comercio/PedidoDetalle';
-
-// Repartidor
-import { RepartidorDashboard } from './components/repartidor/Dashboard';
-import { MisRelaciones } from './components/repartidor/MisRelaciones';
-import { TurnoReparto } from './components/repartidor/TurnoReparto';
-import { AsignacionesReparto } from './components/repartidor/AsignacionesReparto';
-import { HistorialRepartidor } from './components/repartidor/HistorialRepartidor';
-
-// Soporte
-import { SoporteDashboard } from './components/soporte/Dashboard';
-import { ListaIncidencias } from './components/soporte/ListaIncidencias';
-import { IncidenciaDetalle } from './components/soporte/IncidenciaDetalle';
-import { AnalizadorCancelaciones } from './components/soporte/AnalizadorCancelaciones';
-import { ManejadorSOS } from './components/soporte/ManejadorSOS';
-
-// Legacy
-import { SolicitarViaje } from './components/pasajero/SolicitarViaje';
-
-import 'leaflet/dist/leaflet.css';
+const RegistroForm = lazy(() => import('./components/auth/RegistroForm').then(module => ({ default: module.RegistroForm })));
+const InicioSesion = lazy(() => import('./components/auth/InicioSesion').then(module => ({ default: module.InicioSesion })));
+const CentroNotificaciones = lazy(() => import('./components/common/CentroNotificaciones').then(module => ({ default: module.CentroNotificaciones })));
+const PasajeroDashboard = lazy(() => import('./components/pasajero/Dashboard').then(module => ({ default: module.PasajeroDashboard })));
+const MisViajesPasajero = lazy(() => import('./components/pasajero/MisViajes').then(module => ({ default: module.MisViajesPasajero })));
+const ViajeActivo = lazy(() => import('./components/pasajero/ViajeActivo').then(module => ({ default: module.ViajeActivo })));
+const SolicitudCancelacion = lazy(() => import('./components/pasajero/SolicitudCancelacion').then(module => ({ default: module.SolicitudCancelacion })));
+const SolicitarViaje = lazy(() => import('./components/pasajero/SolicitarViaje').then(module => ({ default: module.SolicitarViaje })));
+const CalificacionChofer = lazy(() => import('./components/pasajero/CalificacionChofer').then(module => ({ default: module.CalificacionChofer })));
+const CompartirViaje = lazy(() => import('./components/pasajero/CompartirViaje').then(module => ({ default: module.CompartirViaje })));
+const ViajeCompartido = lazy(() => import('./components/pasajero/ViajeCompartido').then(module => ({ default: module.ViajeCompartido })));
+const ReportarIncidencia = lazy(() => import('./components/pasajero/ReportarIncidencia').then(module => ({ default: module.ReportarIncidencia })));
+const MisIncidencias = lazy(() => import('./components/pasajero/MisIncidencias').then(module => ({ default: module.MisIncidencias })));
+const SOS = lazy(() => import('./components/pasajero/SOS').then(module => ({ default: module.SOS })));
+const ChoferDashboard = lazy(() => import('./components/chofer/Dashboard').then(module => ({ default: module.ChoferDashboard })));
+const SolicitudesDisponibles = lazy(() => import('./components/chofer/SolicitudesDisponibles').then(module => ({ default: module.SolicitudesDisponibles })));
+const ViajeEnProgreso = lazy(() => import('./components/chofer/ViajeEnProgreso').then(module => ({ default: module.ViajeEnProgreso })));
+const RegistroVehiculo = lazy(() => import('./components/chofer/RegistroVehiculo').then(module => ({ default: module.RegistroVehiculo })));
+const SeleccionVehiculo = lazy(() => import('./components/chofer/SeleccionVehiculo').then(module => ({ default: module.SeleccionVehiculo })));
+const TurnoChofer = lazy(() => import('./components/chofer/TurnoChofer').then(module => ({ default: module.TurnoChofer })));
+const CerrarTurno = lazy(() => import('./components/chofer/CerrarTurno').then(module => ({ default: module.CerrarTurno })));
+const CalificarPasajero = lazy(() => import('./components/chofer/CalificarPasajero').then(module => ({ default: module.CalificarPasajero })));
+const HistorialChofer = lazy(() => import('./components/chofer/HistorialChofer').then(module => ({ default: module.HistorialChofer })));
+const ComercialoDashboard = lazy(() => import('./components/comercio/Dashboard').then(module => ({ default: module.ComercialoDashboard })));
+const RegistroComercio = lazy(() => import('./components/comercio/RegistroComercio').then(module => ({ default: module.RegistroComercio })));
+const GestionProductos = lazy(() => import('./components/comercio/GestionProductos').then(module => ({ default: module.GestionProductos })));
+const PedidosRecibidos = lazy(() => import('./components/comercio/PedidosRecibidos').then(module => ({ default: module.PedidosRecibidos })));
+const PedidoDetalle = lazy(() => import('./components/comercio/PedidoDetalle').then(module => ({ default: module.PedidoDetalle })));
+const RepartidorDashboard = lazy(() => import('./components/repartidor/Dashboard').then(module => ({ default: module.RepartidorDashboard })));
+const MisRelaciones = lazy(() => import('./components/repartidor/MisRelaciones').then(module => ({ default: module.MisRelaciones })));
+const TurnoReparto = lazy(() => import('./components/repartidor/TurnoReparto').then(module => ({ default: module.TurnoReparto })));
+const AsignacionesReparto = lazy(() => import('./components/repartidor/AsignacionesReparto').then(module => ({ default: module.AsignacionesReparto })));
+const HistorialRepartidor = lazy(() => import('./components/repartidor/HistorialRepartidor').then(module => ({ default: module.HistorialRepartidor })));
+const SoporteDashboard = lazy(() => import('./components/soporte/Dashboard').then(module => ({ default: module.SoporteDashboard })));
+const ListaIncidencias = lazy(() => import('./components/soporte/ListaIncidencias').then(module => ({ default: module.ListaIncidencias })));
+const IncidenciaDetalle = lazy(() => import('./components/soporte/IncidenciaDetalle').then(module => ({ default: module.IncidenciaDetalle })));
+const AnalizadorCancelaciones = lazy(() => import('./components/soporte/AnalizadorCancelaciones').then(module => ({ default: module.AnalizadorCancelaciones })));
+const GestionCasosCancelacion = lazy(() => import('./components/soporte/GestionCasosCancelacion').then(module => ({ default: module.GestionCasosCancelacion })));
+const ManejadorSOS = lazy(() => import('./components/soporte/ManejadorSOS').then(module => ({ default: module.ManejadorSOS })));
 
 function App() {
   const { usuario, cargando } = useAuth();
-  const setPerfil = useAuthStore(state => state.setPerfil);
-  const agregarNotificacion = useNotificacionStore(state => state.agregarNotificacion);
-
-  useEffect(() => {
-    // Inicializar offline
-    offlineDb.inicializar();
-    syncManager.iniciar();
-
-    // Cargar perfil si hay usuario
-    if (usuario) {
-      const cargarPerfil = async () => {
-        try {
-          const perfil = await authService.obtenerPerfil(usuario.id);
-          setPerfil(perfil);
-
-          // Inicializar notificaciones
-          const token = await notificationService.inicializarNotificaciones(usuario.id);
-          if (token) {
-            console.log('FCM Token registrado:', token);
-          }
-
-          // Cargar historial de notificaciones
-          const historial = await notificationService.obtenerHistorial(usuario.id, 20);
-          historial?.forEach((notif: any) => {
-            agregarNotificacion(notif);
-          });
-        } catch (error) {
-          console.error('Error cargando perfil:', error);
-        }
-      };
-
-      cargarPerfil();
-    }
-  }, [usuario, setPerfil, agregarNotificacion]);
+  useOfflineDatabaseInitialization();
+  useSyncManagerLifecycle();
+  useProfileInitialization(usuario);
 
   const perfil = useAuthStore(state => state.perfil);
+  const profileError = useAuthStore(state => state.error);
+  useNotificationInitialization(usuario, perfil);
+  const dashboardUrl = usuario && perfil && perfil.id === usuario.id
+    ? rolService.obtenerRutaDashboard(perfil.tipo_usuario)
+    : null;
 
   if (cargando) {
     return <Loading mensaje="Iniciando Nemi..." />;
-  }
-
-  // Redirigir a dashboard según rol si ya está autenticado
-  if (usuario && perfil) {
-    const dashboardUrl = rolService.obtenerRutaDashboard(perfil.tipo_usuario);
-    if (window.location.pathname === '/' || window.location.pathname === '/registro') {
-      return <Navigate to={dashboardUrl} replace />;
-    }
   }
 
   return (
     <ErrorBoundary>
       <Router>
         <div className="bg-gray-50 min-h-screen">
+          <Suspense fallback={<Loading mensaje="Cargando sección..." />}>
           <Routes>
+            <Route
+              path="/"
+              element={!usuario
+                ? <Navigate to="/login" replace />
+                : dashboardUrl
+                  ? <Navigate to={dashboardUrl} replace />
+                  : profileError
+                    ? <ErrorState titulo="No se pudo cargar tu perfil" mensaje={profileError} />
+                    : <Loading mensaje="Cargando perfil..." />}
+            />
             {/* Auth routes */}
-            <Route path="/registro" element={<RegistroForm />} />
+            <Route
+              path="/login"
+              element={usuario
+                ? dashboardUrl
+                  ? <Navigate to={dashboardUrl} replace />
+                  : profileError
+                    ? <ErrorState titulo="No se pudo cargar tu perfil" mensaje={profileError} />
+                    : <Loading mensaje="Cargando perfil..." />
+                : <InicioSesion />}
+            />
+            <Route
+              path="/registro"
+              element={usuario
+                ? dashboardUrl
+                  ? <Navigate to={dashboardUrl} replace />
+                  : profileError
+                    ? <ErrorState titulo="No se pudo cargar tu perfil" mensaje={profileError} />
+                    : <Loading mensaje="Cargando perfil..." />
+                : <RegistroForm />}
+            />
 
             {/* Pasajero routes */}
             <Route
@@ -141,10 +129,18 @@ function App() {
               }
             />
             <Route
+              path="/pasajero/solicitar-viaje"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero']}>
+                  <SolicitarViaje />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/pasajero/viaje/:id"
               element={
                 <ProtectedRoute rolesPermitidos={['pasajero']}>
-                  <VijajeActivo />
+                  <ViajeActivo />
                 </ProtectedRoute>
               }
             />
@@ -176,7 +172,23 @@ function App() {
               path="/pasajero/incidencias"
               element={
                 <ProtectedRoute rolesPermitidos={['pasajero']}>
-                  <ListaIncidencias />
+                  <MisIncidencias />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/pasajero/incidencias/:id"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero']}>
+                  <MisIncidencias />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/pasajero/incidencias/reportar"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero']}>
+                  <ReportarIncidencia />
                 </ProtectedRoute>
               }
             />
@@ -397,6 +409,14 @@ function App() {
               }
             />
             <Route
+              path="/soporte/casos-cancelacion"
+              element={
+                <ProtectedRoute rolesPermitidos={['soporte', 'admin']}>
+                  <GestionCasosCancelacion />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/soporte/sos"
               element={
                 <ProtectedRoute rolesPermitidos={['soporte', 'admin']}>
@@ -406,6 +426,7 @@ function App() {
             />
 
             {/* Legacy routes - Pasajero */}
+            <Route path="/viaje/compartido/:token" element={<ViajeCompartido />} />
             <Route
               path="/viaje"
               element={
@@ -417,14 +438,23 @@ function App() {
               }
             />
 
-            {/* Root route */}
-            <Route path="/" element={usuario ? <Navigate to={rolService.obtenerRutaDashboard(perfil?.tipo_usuario || 'pasajero')} /> : <Navigate to="/registro" />} />
+            {/* Legacy route - Pasajero */}
+            <Route
+              path="/viaje"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero']}>
+                  <SolicitarViaje />
+                </ProtectedRoute>
+              }
+            />
 
             {/* Catch all */}
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
 
           {usuario && <CentroNotificaciones />}
+          </Suspense>
+          {usuario && <OfflineSyncStatus usuarioId={usuario.id} />}
         </div>
       </Router>
     </ErrorBoundary>

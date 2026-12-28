@@ -1,75 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { comercioService } from '../../services/comercio';
 import { NavBar } from '../common/NavBar';
 import { Loading } from '../common/States';
 import { useNavigate } from 'react-router-dom';
-
-interface Pedido {
-  id: string;
-  comercio_id: string;
-  repartidor_id?: string;
-  estado: string;
-  total: number;
-  fecha_pedido: string;
-  items_pedido?: Array<{
-    id: string;
-    producto_id: string;
-    cantidad: number;
-    precio_unitario: number;
-    productos?: {
-      nombre: string;
-      precio: number;
-    };
-  }>;
-  detalles_cliente?: string;
-  comercios?: {
-    nombre: string;
-  };
-}
+import type { Pedido } from '../../types/database';
 
 export const PedidosRecibidos: React.FC = () => {
   const { usuario } = useAuth();
+  const usuarioId = usuario?.id;
   const navigate = useNavigate();
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [filtroEstado, setFiltroEstado] = useState<string>('nuevo');
+  const [filtroEstado, setFiltroEstado] = useState<string>('pendiente');
 
   const cargarPedidos = useCallback(async () => {
     try {
       setError('');
 
+      if (!usuarioId) throw new Error('Se requiere una sesión de comercio.');
+      const comercio = await comercioService.obtenerComercioPorPerfil(usuarioId);
+      if (!comercio) throw new Error('No hay un comercio vinculado a esta cuenta.');
+
       let query = supabase
         .from('pedidos')
-        .select(`
-          id,
-          comercio_id,
-          repartidor_id,
-          estado,
-          total,
-          fecha_pedido,
-          detalles_cliente,
-          items_pedido(
-            id,
-            producto_id,
-            cantidad,
-            precio_unitario,
-            productos(nombre, precio)
-          ),
-          comercios(nombre)
-        `)
-        .eq('comercio_id', usuario?.id || '');
+        .select('*')
+        .eq('comercio_id', comercio.id);
 
       if (filtroEstado !== 'todos') {
         query = query.eq('estado', filtroEstado);
       }
 
-      const { data, error: dbError } = await query.order('fecha_pedido', { ascending: false });
+      const { data, error: dbError } = await query.order('creado_en', { ascending: false });
 
       if (dbError) throw dbError;
 
-      setPedidos((data || []) as unknown as Pedido[]);
+      setPedidos(data || []);
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error cargando pedidos';
       setError(mensaje);
@@ -77,18 +45,18 @@ export const PedidosRecibidos: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [usuario, filtroEstado]);
+  }, [usuarioId, filtroEstado]);
 
   useEffect(() => {
-    if (!usuario) return;
+    if (!usuarioId) return;
     cargarPedidos();
     const interval = setInterval(cargarPedidos, 10000);
     return () => clearInterval(interval);
-  }, [usuario, cargarPedidos]);
+  }, [usuarioId, cargarPedidos]);
 
   const getEstadoBadgeColor = (estado: string) => {
     switch (estado) {
-      case 'nuevo':
+      case 'pendiente':
         return 'bg-blue-100 text-blue-800 border-blue-300';
       case 'confirmado':
         return 'bg-green-100 text-green-800 border-green-300';
@@ -96,6 +64,9 @@ export const PedidosRecibidos: React.FC = () => {
         return 'bg-yellow-100 text-yellow-800 border-yellow-300';
       case 'listo':
         return 'bg-purple-100 text-purple-800 border-purple-300';
+      case 'asignado':
+      case 'recogido':
+      case 'en_camino':
       case 'entregado':
         return 'bg-gray-100 text-gray-800 border-gray-300';
       case 'cancelado':
@@ -107,7 +78,7 @@ export const PedidosRecibidos: React.FC = () => {
 
   const getEstadoLabel = (estado: string) => {
     const labels: Record<string, string> = {
-      nuevo: '🆕 Nuevo',
+      pendiente: '🆕 Pendiente',
       confirmado: '✅ Confirmado',
       preparando: '👨‍🍳 Preparando',
       listo: '📦 Listo',
@@ -126,7 +97,7 @@ export const PedidosRecibidos: React.FC = () => {
     );
   }
 
-  const pedidosNuevos = pedidos.filter(p => p.estado === 'nuevo').length;
+  const pedidosNuevos = pedidos.filter(p => p.estado === 'pendiente').length;
 
   return (
     <div className="bg-gray-50 min-h-screen">
@@ -149,8 +120,11 @@ export const PedidosRecibidos: React.FC = () => {
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+          <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
             <p className="text-red-700 font-semibold">❌ {error}</p>
+            <button type="button" onClick={() => void cargarPedidos()} className="mt-2 underline">
+              Reintentar
+            </button>
           </div>
         )}
 
@@ -158,7 +132,7 @@ export const PedidosRecibidos: React.FC = () => {
         <div className="bg-white rounded-lg shadow-md p-4">
           <label className="block text-sm font-bold text-gray-700 mb-2">Filtrar por Estado:</label>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-            {['nuevo', 'confirmado', 'preparando', 'listo', 'entregado', 'todos'].map(estado => (
+            {['pendiente', 'confirmado', 'preparando', 'listo', 'entregado', 'todos'].map(estado => (
               <button
                 key={estado}
                 onClick={() => setFiltroEstado(estado)}
@@ -168,12 +142,13 @@ export const PedidosRecibidos: React.FC = () => {
                     : 'bg-gray-200 text-gray-800 hover:bg-gray-300'
                 }`}
               >
-                {estado === 'nuevo' && '🆕'}
+                {estado === 'pendiente' && '🆕 Pendiente'}
                 {estado === 'confirmado' && '✅'}
                 {estado === 'preparando' && '👨‍🍳'}
                 {estado === 'listo' && '📦'}
                 {estado === 'entregado' && '🎉'}
                 {estado === 'todos' && '📋'}
+                {estado !== 'pendiente' && ` ${estado}`}
               </button>
             ))}
           </div>
@@ -183,10 +158,9 @@ export const PedidosRecibidos: React.FC = () => {
         {pedidos.length > 0 ? (
           <div className="space-y-4">
             {pedidos.map(pedido => (
-              <div
+              <article
                 key={pedido.id}
-                onClick={() => navigate(`/comercio/pedido/${pedido.id}`)}
-                className="bg-white rounded-lg shadow-md hover:shadow-lg transition cursor-pointer border-l-4 border-green-900 p-6"
+                className="bg-white rounded-lg shadow-md border-l-4 border-green-900 p-6"
               >
                 <div className="space-y-3">
                   {/* Encabezado */}
@@ -196,7 +170,7 @@ export const PedidosRecibidos: React.FC = () => {
                         Pedido #{pedido.id.slice(0, 8).toUpperCase()}
                       </h2>
                       <p className="text-sm text-gray-600 mt-1">
-                        📅 {new Date(pedido.fecha_pedido).toLocaleString()}
+                        📅 {new Date(pedido.creado_en).toLocaleString()}
                       </p>
                     </div>
                     <span className={`px-3 py-1 rounded-full text-sm font-bold border ${getEstadoBadgeColor(pedido.estado)}`}>
@@ -208,24 +182,24 @@ export const PedidosRecibidos: React.FC = () => {
                   <div className="bg-gray-50 rounded-lg p-3">
                     <p className="text-sm font-bold text-gray-700 mb-2">📦 Artículos:</p>
                     <ul className="space-y-1">
-                      {(pedido.items_pedido || []).slice(0, 2).map((item: any) => (
-                        <li key={item.id} className="text-sm text-gray-600">
-                          • {item.productos?.nombre || `Producto ${item.producto_id.slice(0, 4)}`} x{item.cantidad}
+                      {(pedido.articulos || []).slice(0, 2).map((item, index) => (
+                        <li key={`${pedido.id}-${index}`} className="text-sm text-gray-600">
+                          • {item.nombre} x{item.cantidad}
                         </li>
                       ))}
-                      {(pedido.items_pedido || []).length > 2 && (
+                      {(pedido.articulos || []).length > 2 && (
                         <li className="text-sm text-gray-600 font-semibold">
-                          + {(pedido.items_pedido || []).length - 2} más...
+                          + {(pedido.articulos || []).length - 2} más...
                         </li>
                       )}
                     </ul>
                   </div>
 
                   {/* Detalles del Cliente */}
-                  {pedido.detalles_cliente && (
+                  {pedido.cliente_referencia && (
                     <div className="bg-blue-50 rounded-lg p-3 border border-blue-200">
-                      <p className="text-xs font-bold text-blue-900 mb-1">💬 Notas del Cliente:</p>
-                      <p className="text-sm text-blue-800">{pedido.detalles_cliente}</p>
+                      <p className="text-xs font-bold text-blue-900 mb-1">📍 Referencia de entrega:</p>
+                      <p className="text-sm text-blue-800">{pedido.cliente_referencia}</p>
                     </div>
                   )}
 
@@ -233,7 +207,7 @@ export const PedidosRecibidos: React.FC = () => {
                   <div className="flex items-center justify-between pt-3 border-t">
                     <div>
                       <p className="text-sm text-gray-600">Total:</p>
-                      <p className="text-2xl font-bold text-green-900">${pedido.total.toFixed(2)}</p>
+                      <p className="text-2xl font-bold text-green-900">${pedido.total_pedido.toFixed(2)}</p>
                     </div>
                     <button
                       onClick={e => {
@@ -246,7 +220,7 @@ export const PedidosRecibidos: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         ) : (

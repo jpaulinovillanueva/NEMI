@@ -1,5 +1,26 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 
+export type SyncQueueState =
+  | 'pendiente_local'
+  | 'enviando'
+  | 'confirmado'
+  | 'error_reintentable'
+  | 'error_definitivo';
+
+export interface SyncQueueItem {
+  id: string;
+  usuario_id: string;
+  tipo: 'crear' | 'actualizar' | 'eliminar';
+  tabla: string;
+  datos: Record<string, unknown>;
+  idempotency_key: string;
+  estado: SyncQueueState;
+  intentos: number;
+  creado_en: number;
+  actualizado_en: number;
+  error?: string;
+}
+
 interface NemiDB extends DBSchema {
   solicitudes: {
     key: string;
@@ -26,50 +47,83 @@ interface NemiDB extends DBSchema {
   };
   cola_sincronizacion: {
     key: string;
-    value: any;
-    indexes: { 'by-estado': string };
+    value: SyncQueueItem;
+    indexes: {
+      'by-estado': SyncQueueState;
+      'by-usuario': string;
+      'by-estado-usuario': [SyncQueueState, string];
+      'by-idempotency-user': [string, string];
+    };
   };
 }
 
-class OfflineDatabase {
+export interface OfflineOperation {
+  usuarioId: string;
+  tipo: SyncQueueItem['tipo'];
+  tabla: string;
+  datos: Record<string, unknown>;
+  idempotencyKey: string;
+}
+
+export class OfflineDatabase {
   private db: IDBPDatabase<NemiDB> | null = null;
+  private readonly databaseName: string;
+
+  constructor(databaseName = 'nemi-db') {
+    this.databaseName = databaseName;
+  }
+
+  private notifyQueueChanged() {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('nemi:offline-queue-change'));
+    }
+  }
 
   async inicializar() {
-    this.db = await openDB<NemiDB>('nemi-db', 1, {
-      upgrade(db) {
-        // Solicitudes
+    if (this.db) return;
+
+    this.db = await openDB<NemiDB>(this.databaseName, 2, {
+      upgrade(db, _oldVersion, _newVersion, transaction) {
         if (!db.objectStoreNames.contains('solicitudes')) {
           const solicitudes = db.createObjectStore('solicitudes', { keyPath: 'id' });
           solicitudes.createIndex('by-estado', 'estado');
         }
 
-        // Viajes
         if (!db.objectStoreNames.contains('viajes')) {
           const viajes = db.createObjectStore('viajes', { keyPath: 'id' });
           viajes.createIndex('by-estado', 'estado');
         }
 
-        // Pedidos
         if (!db.objectStoreNames.contains('pedidos')) {
           const pedidos = db.createObjectStore('pedidos', { keyPath: 'id' });
           pedidos.createIndex('by-estado', 'estado');
         }
 
-        // Perfiles
         if (!db.objectStoreNames.contains('perfiles')) {
           db.createObjectStore('perfiles', { keyPath: 'id' });
         }
 
-        // Mapas offline
         if (!db.objectStoreNames.contains('mapas_offline')) {
           db.createObjectStore('mapas_offline', { keyPath: 'region_id' });
         }
 
-        // Cola de sincronización
-        if (!db.objectStoreNames.contains('cola_sincronizacion')) {
-          const cola = db.createObjectStore('cola_sincronizacion', { keyPath: 'id' });
-          cola.createIndex('by-estado', 'estado');
+        const queue = db.objectStoreNames.contains('cola_sincronizacion')
+          ? transaction.objectStore('cola_sincronizacion')
+          : db.createObjectStore('cola_sincronizacion', { keyPath: 'id' });
+
+        if (!queue.indexNames.contains('by-estado')) {
+          queue.createIndex('by-estado', 'estado');
         }
+        if (!queue.indexNames.contains('by-usuario')) {
+          queue.createIndex('by-usuario', 'usuario_id');
+        }
+        if (!queue.indexNames.contains('by-estado-usuario')) {
+          queue.createIndex('by-estado-usuario', ['estado', 'usuario_id']);
+        }
+        if (!queue.indexNames.contains('by-idempotency-user')) {
+          queue.createIndex('by-idempotency-user', ['idempotency_key', 'usuario_id']);
+        }
+
       },
     });
   }
@@ -131,34 +185,95 @@ class OfflineDatabase {
     return this.db!.get('mapas_offline', regionId);
   }
 
-  async agregarACola(operacion: {
-    tipo: 'crear' | 'actualizar' | 'eliminar';
-    tabla: string;
-    datos: any;
-  }) {
+  async agregarACola(operacion: OfflineOperation): Promise<SyncQueueItem> {
     if (!this.db) await this.inicializar();
-    await this.db!.add('cola_sincronizacion', {
-      id: `${Date.now()}-${Math.random()}`,
-      ...operacion,
-      estado: 'pendiente',
-      creado_en: new Date(),
-    });
+    const now = Date.now();
+    const id = `${operacion.usuarioId}:${operacion.idempotencyKey}`;
+    const item: SyncQueueItem = {
+      id,
+      usuario_id: operacion.usuarioId,
+      tipo: operacion.tipo,
+      tabla: operacion.tabla,
+      datos: operacion.datos,
+      idempotency_key: operacion.idempotencyKey,
+      estado: 'pendiente_local',
+      intentos: 0,
+      creado_en: now,
+      actualizado_en: now,
+    };
+
+    const transaction = this.db!.transaction('cola_sincronizacion', 'readwrite');
+    const store = transaction.store;
+    const existing = await store.index('by-idempotency-user')
+      .get([operacion.idempotencyKey, operacion.usuarioId]);
+    if (existing) {
+      await transaction.done;
+      return existing;
+    }
+
+    try {
+      await store.add(item);
+      await transaction.done;
+      this.notifyQueueChanged();
+      return item;
+    } catch (error) {
+      await transaction.done.catch(() => undefined);
+      const existingAfterConflict = await this.db!.get('cola_sincronizacion', id);
+      if (existingAfterConflict) return existingAfterConflict;
+      throw error;
+    }
   }
 
-  async obtenerCola() {
+  async obtenerCola(usuarioId: string) {
     if (!this.db) await this.inicializar();
-    return this.db!.getAllFromIndex('cola_sincronizacion', 'by-estado', 'pendiente');
+    const [pending, retryable] = await Promise.all([
+      this.db!.getAllFromIndex(
+        'cola_sincronizacion',
+        'by-estado-usuario',
+        ['pendiente_local', usuarioId],
+      ),
+      this.db!.getAllFromIndex(
+        'cola_sincronizacion',
+        'by-estado-usuario',
+        ['error_reintentable', usuarioId],
+      ),
+    ]);
+    const now = Date.now();
+    const readyToRetry = retryable.filter(item => {
+      const delay = Math.min(1000 * (2 ** Math.max(item.intentos - 1, 0)), 8000);
+      return item.actualizado_en + delay <= now;
+    });
+    return [...pending, ...readyToRetry];
+  }
+
+  async obtenerOperaciones(usuarioId: string) {
+    if (!this.db) await this.inicializar();
+    return this.db!.getAllFromIndex('cola_sincronizacion', 'by-usuario', usuarioId);
+  }
+
+  async actualizarEstado(
+    itemId: string,
+    estado: SyncQueueState,
+    options: { intentos?: number; error?: string } = {},
+  ) {
+    if (!this.db) await this.inicializar();
+    const item = await this.db!.get('cola_sincronizacion', itemId);
+    if (!item) return false;
+    const updatedItem = {
+      ...item,
+      estado,
+      actualizado_en: Date.now(),
+      ...(options.intentos !== undefined ? { intentos: options.intentos } : {}),
+      ...(options.error !== undefined ? { error: options.error } : {}),
+    };
+    if (estado === 'pendiente_local' && options.error === undefined) delete updatedItem.error;
+    await this.db!.put('cola_sincronizacion', updatedItem);
+    this.notifyQueueChanged();
+    return true;
   }
 
   async marcarComoSincronizado(itemId: string) {
-    if (!this.db) await this.inicializar();
-    const item = await this.db!.get('cola_sincronizacion', itemId);
-    if (item) {
-      await this.db!.put('cola_sincronizacion', {
-        ...item,
-        estado: 'sincronizado',
-      });
-    }
+    return this.actualizarEstado(itemId, 'confirmado');
   }
 
   async limpiar() {
@@ -167,7 +282,15 @@ class OfflineDatabase {
       this.db!.clear('solicitudes'),
       this.db!.clear('viajes'),
       this.db!.clear('pedidos'),
+      this.db!.clear('perfiles'),
+      this.db!.clear('cola_sincronizacion'),
     ]);
+    this.notifyQueueChanged();
+  }
+
+  cerrar() {
+    this.db?.close();
+    this.db = null;
   }
 }
 

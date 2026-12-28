@@ -11,14 +11,18 @@ interface TurnoResumen {
   viajes_completados: number;
   ingresos_totales: number;
   calificacion_promedio: number;
-  ubicacion_cierre_lat?: number;
-  ubicacion_cierre_lon?: number;
+}
+
+interface TurnoActivo {
+  id: string;
+  inicio: string;
 }
 
 export const CerrarTurno: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
-  const [turno, setTurno] = useState<any>(null);
+  const [turno, setTurno] = useState<TurnoActivo | null>(null);
+  const [viajeActivo, setViajeActivo] = useState(false);
   const [resumen, setResumen] = useState<TurnoResumen | null>(null);
   const [loading, setLoading] = useState(true);
   const [cerrando, setCerrando] = useState(false);
@@ -30,35 +34,53 @@ export const CerrarTurno: React.FC = () => {
       setLoading(true);
       setError('');
 
-      // Obtener turno activo
+      const { data: chofer, error: choferError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario?.id)
+        .maybeSingle();
+
+      if (choferError) throw choferError;
+      if (!chofer) throw new Error('No hay un perfil de chofer vinculado a esta cuenta.');
+
       const { data: turnoData, error: turnoError } = await supabase
         .from('turnos_chofer')
         .select('*')
-        .eq('usuario_id', usuario?.id)
+        .eq('chofer_id', chofer.id)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
 
-      if (turnoError || !turnoData) {
+      if (turnoError) throw turnoError;
+      if (!turnoData) {
         setError('No hay turno activo para cerrar');
         setTurno(null);
+        setResumen(null);
+        setViajeActivo(false);
         return;
       }
 
       setTurno(turnoData);
 
-      // Calcular resumen
-      const fechaInicio = new Date(turnoData.fecha_inicio);
+      const { data: viajesActivos, error: viajesActivosError } = await supabase
+        .from('viajes')
+        .select('id')
+        .eq('turno_chofer_id', turnoData.id)
+        .in('estado', ['asignado', 'en_camino', 'llegue', 'iniciado'])
+        .limit(1);
+
+      if (viajesActivosError) throw viajesActivosError;
+      setViajeActivo(Boolean(viajesActivos?.length));
+
+      const fechaInicio = new Date(turnoData.inicio);
       const duracionMinutos = Math.floor((Date.now() - fechaInicio.getTime()) / 60000);
 
-      // Obtener viajes completados en este turno
       const { data: viajes } = await supabase
         .from('viajes')
-        .select('precio_final, calificacion_chofer')
-        .eq('chofer_id', usuario?.id)
-        .eq('turno_id', turnoData.id)
+        .select('tarifa_chofer, calificacion_chofer')
+        .eq('turno_chofer_id', turnoData.id)
         .eq('estado', 'completado');
 
-      const ingresosTotales = viajes?.reduce((sum, v) => sum + (v.precio_final || 0), 0) || 0;
+      const ingresosTotales = viajes?.reduce((sum, v) => sum + (v.tarifa_chofer || 0), 0) || 0;
       const calificaciones = viajes?.filter(v => v.calificacion_chofer).map(v => v.calificacion_chofer) || [];
       const calificacionPromedio = calificaciones.length > 0
         ? calificaciones.reduce((a, b) => a + b, 0) / calificaciones.length
@@ -85,61 +107,35 @@ export const CerrarTurno: React.FC = () => {
   }, [usuario, cargarTurno]);
 
   const handleCerrarTurno = async () => {
-    if (!usuario || !turno) return;
+    if (!usuario || !turno || cerrando) return;
 
     setCerrando(true);
 
     try {
-      // Obtener ubicación actual
-      let ubicacionCierre = { lat: 0, lon: 0 };
+      setError('');
+      const { data: viajesActivos, error: viajesActivosError } = await supabase
+        .from('viajes')
+        .select('id')
+        .eq('turno_chofer_id', turno.id)
+        .in('estado', ['asignado', 'en_camino', 'llegue', 'iniciado'])
+        .limit(1);
 
-      if (navigator.geolocation) {
-        try {
-          const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 });
-          });
-
-          ubicacionCierre = {
-            lat: position.coords.latitude,
-            lon: position.coords.longitude,
-          };
-        } catch (err) {
-          console.error('Error obteniendo ubicación:', err);
-          // Continuar sin ubicación
-        }
+      if (viajesActivosError) throw viajesActivosError;
+      if (viajesActivos?.length) {
+        setViajeActivo(true);
+        throw new Error('Finaliza o cancela el viaje activo antes de cerrar tu turno.');
       }
 
-      // Actualizar turno a cerrado
       const { error: updateError } = await supabase
         .from('turnos_chofer')
         .update({
-          estado: 'cerrado',
-          fecha_cierre: new Date().toISOString(),
-          ubicacion_cierre_lat: ubicacionCierre.lat,
-          ubicacion_cierre_lon: ubicacionCierre.lon,
+          estado: 'finalizado',
+          fin: new Date().toISOString(),
         })
         .eq('id', turno.id);
 
       if (updateError) throw updateError;
 
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            tipo_evento: 'turno_cerrado',
-            detalles: {
-              turno_id: turno.id,
-              viajes_completados: resumen?.viajes_completados,
-              ingresos: resumen?.ingresos_totales,
-              duracion_minutos: resumen?.duracion_minutos,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-
-      // Ir al dashboard
       navigate('/chofer/dashboard', {
         state: { turnoCompletado: true },
       });
@@ -169,7 +165,14 @@ export const CerrarTurno: React.FC = () => {
 
         <div className="max-w-2xl mx-auto p-4 space-y-6">
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-6 text-center">
-            <p className="text-yellow-700 font-semibold mb-4">⚠️ {error}</p>
+            <p role="alert" className="text-yellow-700 font-semibold mb-4">⚠️ {error}</p>
+            <button
+              type="button"
+              onClick={() => void cargarTurno()}
+              className="bg-yellow-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-yellow-800 transition mr-2"
+            >
+              Reintentar
+            </button>
             <button
               onClick={() => navigate('/chofer/dashboard')}
               className="bg-green-900 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-800 transition"
@@ -250,7 +253,14 @@ export const CerrarTurno: React.FC = () => {
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-            <p className="text-red-700 font-semibold">❌ {error}</p>
+            <p role="alert" className="text-red-700 font-semibold">❌ {error}</p>
+          </div>
+        )}
+        {viajeActivo && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+            <p role="status" className="text-amber-900 font-semibold">
+              Finaliza o cancela el viaje activo antes de cerrar tu turno.
+            </p>
           </div>
         )}
 
@@ -258,7 +268,7 @@ export const CerrarTurno: React.FC = () => {
         <div className="space-y-3">
           <button
             onClick={() => setShowConfirm(true)}
-            disabled={cerrando}
+            disabled={cerrando || viajeActivo}
             className="w-full bg-red-600 text-white font-bold py-3 rounded-lg hover:bg-red-700 transition disabled:opacity-50"
           >
             {cerrando ? '⏳ Cerrando...' : '⏹️ Confirmar Cierre de Turno'}
@@ -289,6 +299,7 @@ export const CerrarTurno: React.FC = () => {
         mensaje="¿Estás seguro de que quieres cerrar tu turno? No podrás aceptar nuevos viajes hasta que lo reinicies."
         onConfirmar={handleCerrarTurno}
         onCancelar={() => setShowConfirm(false)}
+        cargando={cerrando}
       />
     </div>
   );

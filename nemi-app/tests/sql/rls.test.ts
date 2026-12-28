@@ -214,6 +214,67 @@ describe('RLS Security - Direct SQL Tests', () => {
       expect(result.rows.length).toBeGreaterThan(0);
     });
 
+    describe('6. Catálogo de productos y auditoría', () => {
+      it('impide el borrado directo y la inserción falsificada en auditoría desde clientes', async () => {
+        const result = await pool.query(`
+          SELECT
+            has_table_privilege('authenticated', 'public.productos', 'DELETE') AS puede_borrar,
+            has_table_privilege('authenticated', 'public.auditoria', 'INSERT') AS puede_falsificar
+        `);
+
+        expect(result.rows[0]).toEqual({ puede_borrar: false, puede_falsificar: false });
+      });
+
+      it('registra creación, edición y desactivación desde el trigger del catálogo', async () => {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const commerce = await client.query(`
+            SELECT id, perfil_id
+            FROM public.comercios
+            ORDER BY id
+            LIMIT 1
+          `);
+          expect(commerce.rows).toHaveLength(1);
+          const { id: commerceId, perfil_id: actorId } = commerce.rows[0];
+
+          await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [actorId]);
+          const inserted = await client.query(`
+            INSERT INTO public.productos (comercio_id, nombre, precio, categoria)
+            VALUES ($1, 'Producto de auditoría local', 12.50, 'prueba')
+            RETURNING id
+          `, [commerceId]);
+          const productId = inserted.rows[0].id;
+
+          await client.query(
+            `UPDATE public.productos SET nombre = 'Producto auditado' WHERE id = $1`,
+            [productId],
+          );
+          await client.query(
+            `UPDATE public.productos SET disponible = false WHERE id = $1`,
+            [productId],
+          );
+
+          const audit = await client.query(`
+            SELECT accion, perfil_id
+            FROM public.auditoria
+            WHERE tabla = 'productos' AND registro_id = $1
+          `, [productId]);
+
+          expect(audit.rows).toHaveLength(3);
+          expect(audit.rows.map(row => row.accion).sort()).toEqual([
+            'producto_actualizado',
+            'producto_creado',
+            'producto_desactivado',
+          ]);
+          expect(audit.rows.every(row => row.perfil_id === actorId)).toBe(true);
+        } finally {
+          await client.query('ROLLBACK');
+          client.release();
+        }
+      });
+    });
+
     it('Tabla viajes tiene policies', async () => {
       const result = await pool.query(`
         SELECT policyname FROM pg_policies
@@ -299,6 +360,53 @@ describe('RLS Security - Direct SQL Tests', () => {
         WHERE routine_schema = 'public' AND routine_name = 'snapshot_tarifa_on_viaje_create'
       `);
       expect(result.rows.length).toBe(1);
+    });
+  });
+
+  describe('8. Ciclo de vida Compartir Viaje y SOS', () => {
+    it('restringe las escrituras directas a las RPC autorizadas', async () => {
+      const result = await pool.query(`
+        SELECT
+          has_table_privilege('authenticated', 'public.compartir_viaje', 'INSERT') AS share_insert,
+          has_table_privilege('authenticated', 'public.compartir_viaje', 'UPDATE') AS share_update,
+          has_table_privilege('authenticated', 'public.compartir_viaje', 'DELETE') AS share_delete,
+          has_table_privilege('authenticated', 'public.sos_eventos', 'UPDATE') AS sos_update,
+          has_table_privilege('authenticated', 'public.sos_eventos', 'DELETE') AS sos_delete,
+          has_function_privilege('authenticated', 'public.crear_compartir_viaje(uuid)', 'EXECUTE') AS create_share_rpc,
+          has_function_privilege('anon', 'public.obtener_viaje_compartido(text)', 'EXECUTE') AS public_share_rpc,
+          has_function_privilege('anon', 'public.revocar_compartir_viaje(uuid,text)', 'EXECUTE') AS anon_revoke_rpc,
+          has_function_privilege('authenticated', 'public.transicionar_sos(uuid,text,text)', 'EXECUTE') AS sos_transition_rpc
+      `);
+
+      expect(result.rows[0]).toEqual({
+        share_insert: false,
+        share_update: false,
+        share_delete: false,
+        sos_update: false,
+        sos_delete: false,
+        create_share_rpc: true,
+        public_share_rpc: true,
+        anon_revoke_rpc: false,
+        sos_transition_rpc: true,
+      });
+    });
+
+    it('marca las RPC de ciclo de vida como SECURITY DEFINER', async () => {
+      const result = await pool.query(`
+        SELECT proname, prosecdef
+        FROM pg_proc
+        JOIN pg_namespace ON pg_namespace.oid = pg_proc.pronamespace
+        WHERE nspname = 'public'
+          AND proname IN (
+            'crear_compartir_viaje',
+            'revocar_compartir_viaje',
+            'obtener_viaje_compartido',
+            'transicionar_sos'
+          )
+      `);
+
+      expect(result.rows).toHaveLength(4);
+      expect(result.rows.every(row => row.prosecdef)).toBe(true);
     });
   });
 

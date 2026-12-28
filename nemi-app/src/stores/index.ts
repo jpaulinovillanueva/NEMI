@@ -9,9 +9,9 @@ interface AuthStore {
   cargando: boolean;
   error: string | null;
   setUsuario: (usuario: any) => void;
-  setPerfil: (perfil: Perfil) => void;
-  setTipoUsuario: (tipo: string) => void;
-  setRegionId: (regionId: string) => void;
+  setPerfil: (perfil: Perfil | null) => void;
+  setTipoUsuario: (tipo: string | null) => void;
+  setRegionId: (regionId: string | null) => void;
   setCargando: (cargando: boolean) => void;
   setError: (error: string | null) => void;
   limpiar: () => void;

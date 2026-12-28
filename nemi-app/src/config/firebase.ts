@@ -1,5 +1,4 @@
-import { initializeApp } from 'firebase/app';
-import { getMessaging, getToken, onMessage } from 'firebase/messaging';
+import type { MessagePayload } from 'firebase/messaging';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -10,25 +9,55 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-export const firebaseApp = initializeApp(firebaseConfig);
-export const messaging = getMessaging(firebaseApp);
+const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
 
-export const requestNotificationPermission = async () => {
-  try {
-    const permission = await Notification.requestPermission();
-    if (permission === 'granted') {
-      const token = await getToken(messaging, {
-        vapidKey: import.meta.env.VITE_FIREBASE_VAPID_KEY,
-      });
-      return token;
-    }
-  } catch (error) {
-    console.error('Error requesting notification permission:', error);
+export function isFirebaseMessagingConfigured() {
+  if (import.meta.env.VITE_NEMI_TEST_MODE === 'true') return false;
+  return Object.values(firebaseConfig).every(value => Boolean(value)) && Boolean(vapidKey);
+}
+
+export async function isFirebaseMessagingSupported() {
+  if (
+    typeof window === 'undefined'
+    || !('Notification' in window)
+    || !('serviceWorker' in navigator)
+  ) {
+    return false;
   }
-};
 
-export const handlePushNotification = (callback: (payload: any) => void) => {
-  onMessage(messaging, (payload) => {
-    callback(payload);
-  });
-};
+  const { isSupported } = await import('firebase/messaging');
+  return isSupported();
+}
+
+async function getMessagingInstance() {
+  const [{ getApps, getApp, initializeApp }, { getMessaging }] = await Promise.all([
+    import('firebase/app'),
+    import('firebase/messaging'),
+  ]);
+  const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+  return getMessaging(app);
+}
+
+export async function getFirebaseMessagingToken() {
+  if (!isFirebaseMessagingConfigured()) {
+    throw new Error('Firebase Messaging no está configurado.');
+  }
+
+  const [{ getToken }, messaging] = await Promise.all([
+    import('firebase/messaging'),
+    getMessagingInstance(),
+  ]);
+  return getToken(messaging, { vapidKey });
+}
+
+export async function handlePushNotification(callback: (payload: MessagePayload) => void) {
+  if (!isFirebaseMessagingConfigured() || !(await isFirebaseMessagingSupported())) {
+    return () => undefined;
+  }
+
+  const [{ onMessage }, messaging] = await Promise.all([
+    import('firebase/messaging'),
+    getMessagingInstance(),
+  ]);
+  return onMessage(messaging, callback);
+}

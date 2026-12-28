@@ -1,0 +1,311 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore, useViajeStore } from '../../src/stores';
+
+const { hooksMock, viajeServiceMock, supabaseMock } = vi.hoisted(() => ({
+  hooksMock: {
+    useAuth: vi.fn(),
+  },
+  viajeServiceMock: {
+    crearSolicitud: vi.fn(),
+    obtenerZonas: vi.fn(),
+    obtenerSolicitud: vi.fn(),
+  },
+  supabaseMock: {
+    from: vi.fn(),
+    rpc: vi.fn(),
+  },
+}));
+
+vi.mock('../../src/hooks', () => hooksMock);
+vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
+vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../../src/components/common/MapPinSelector', () => ({
+  default: ({
+    titulo,
+    referencia,
+    onReferenciaChange,
+    onUbicacionSeleccionada,
+  }: {
+    titulo: string;
+    referencia: string;
+    onReferenciaChange: (value: string) => void;
+    onUbicacionSeleccionada: (lat: number, lng: number) => void;
+  }) => (
+    <fieldset>
+      <legend>{titulo}</legend>
+      <label>
+        Referencia {titulo}
+        <input value={referencia} onChange={event => onReferenciaChange(event.target.value)} />
+      </label>
+      <button type="button" onClick={() => onUbicacionSeleccionada(18.79, -98.91)}>
+        Elegir ubicación {titulo}
+      </button>
+    </fieldset>
+  ),
+}));
+
+import { SolicitarViaje } from '../../src/components/pasajero/SolicitarViaje';
+import { SolicitudCancelacion } from '../../src/components/pasajero/SolicitudCancelacion';
+
+function LocationOutput() {
+  const { pathname } = useLocation();
+  return <span data-testid="path">{pathname}</span>;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useAuthStore.getState().limpiar();
+  useViajeStore.getState().limpiar();
+  useAuthStore.getState().setRegionId('region-jona');
+  hooksMock.useAuth.mockReturnValue({ usuario: { id: 'pasajero-1' } });
+  viajeServiceMock.obtenerZonas.mockResolvedValue([
+    { id: 'zone-origin', region_id: 'region-jona', nombre: 'Centro', activa: true, operativa: true },
+    { id: 'zone-destination', region_id: 'region-jona', nombre: 'Mercado', activa: true, operativa: true },
+  ]);
+  viajeServiceMock.obtenerSolicitud.mockResolvedValue(null);
+  supabaseMock.rpc.mockResolvedValue({
+    data: [{ exito: true, numero_cancelacion: 1, nivel: 'aviso', mensaje: 'Cancelación registrada como aviso' }],
+    error: null,
+  });
+  supabaseMock.from.mockImplementation((table: string) => {
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn(() => query),
+      single: vi.fn().mockResolvedValue({
+        data: table === 'configuracion_regional' ? { max_pasajeros_cobrables: 6 } : null,
+        error: null,
+      }),
+      insert: vi.fn().mockResolvedValue({ error: null }),
+    };
+    return query;
+  });
+});
+
+describe('solicitar viaje', () => {
+  function renderRequest() {
+    return render(<SolicitarViaje />);
+  }
+
+  it('valida referencias locales antes de llamar al servicio', async () => {
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(screen.getByText('Las referencias locales son obligatorias')).toBeInTheDocument();
+    expect(viajeServiceMock.crearSolicitud).not.toHaveBeenCalled();
+  });
+
+  it('crea el viaje, actualiza el store y presenta confirmación', async () => {
+    const solicitud = { id: 'request-1' };
+    viajeServiceMock.crearSolicitud.mockResolvedValue(solicitud);
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Centro');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Mercado');
+    await user.click(screen.getByRole('button', { name: 'Elegir ubicación Punto de partida' }));
+    await user.click(screen.getByRole('button', { name: 'Elegir ubicación Destino' }));
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Solicitud creada. No hay un precio final');
+    expect(viajeServiceMock.crearSolicitud).toHaveBeenCalledWith(expect.objectContaining({
+      regionId: 'region-jona',
+      zonaOrigenId: 'zone-origin',
+      zonaDestinoId: 'zone-destination',
+      origen: { lat: 18.79, lng: -98.91, referencia: 'Centro' },
+      destino: { lat: 18.79, lng: -98.91, referencia: 'Mercado' },
+      plazasOcupadas: 1,
+      bebesSinPlaza: 0,
+      idempotencyKey: expect.any(String),
+    }));
+    expect(useViajeStore.getState().viajeActivo).toEqual(solicitud);
+  });
+
+  it('muestra errores del servicio y desbloquea el formulario', async () => {
+    viajeServiceMock.crearSolicitud.mockRejectedValue(new Error('Servicio no disponible'));
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Casa');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Clínica');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(await screen.findByText('Servicio no disponible')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Solicitar viaje' })).toBeEnabled();
+  });
+
+  it('deshabilita la solicitud cuando falta sesión o región', async () => {
+    hooksMock.useAuth.mockReturnValue({ usuario: null });
+    useAuthStore.getState().setRegionId('');
+    renderRequest();
+    expect(await screen.findByRole('button', { name: 'Solicitar viaje' })).toBeDisabled();
+    expect(viajeServiceMock.crearSolicitud).not.toHaveBeenCalled();
+  });
+});
+
+describe('cancelación de viaje', () => {
+  // Responde por nombre de RPC; el resumen vigente se consulta al abrir la pantalla.
+  function mockRpc(responses: Record<string, { data: unknown; error: unknown }>) {
+    supabaseMock.rpc.mockImplementation((name: string) => Promise.resolve(
+      responses[name] ?? (name === 'cancel_service'
+        ? { data: [{ exito: true, numero_cancelacion: 1, nivel: 'aviso', pausa_activa: false, mensaje: 'Cancelación registrada como aviso' }], error: null }
+        : { data: [], error: null }),
+    ));
+  }
+
+  function renderCancellation() {
+    return render(
+      <MemoryRouter initialEntries={['/pasajero/viaje/ride-1/cancelar']}>
+        <LocationOutput />
+        <Routes>
+          <Route path="/pasajero/viaje/:id/cancelar" element={<SolicitudCancelacion />} />
+          <Route path="*" element={<p>Dashboard de pasajero</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  it('confirma la cancelación, registra los detalles y navega al dashboard', async () => {
+    const user = userEvent.setup();
+    renderCancellation();
+    await user.click(screen.getByLabelText('Cambio de planes'));
+    await user.type(screen.getByPlaceholderText('Cuéntanos más sobre tu cancelación...'), 'Cambio de horario');
+    await user.click(screen.getByRole('button', { name: 'Cancelar viaje' }));
+    await user.click(screen.getByRole('button', { name: 'Sí, cancelar' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Tu servicio fue cancelado.');
+    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }));
+    await waitFor(() => expect(screen.getByText('Dashboard de pasajero')).toBeInTheDocument());
+    expect(supabaseMock.rpc).toHaveBeenCalledWith('cancel_service', expect.objectContaining({
+      p_id_servicio: 'ride-1',
+      p_tipo_servicio: 'viaje',
+      p_motivo: 'Cambio de planes: Cambio de horario',
+    }));
+    expect(supabaseMock.rpc.mock.calls.find((call) => call[0] === 'cancel_service')?.[1]).not.toHaveProperty('p_atribuible');
+    expect(supabaseMock.from).toHaveBeenCalledWith('incidencias');
+    expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/dashboard');
+  });
+
+  it('muestra error de persistencia traducido y conserva la pantalla para reintentar', async () => {
+    mockRpc({ cancel_service: { data: null, error: new Error('conflicto SQL violates constraint cancelaciones_pkey') } });
+    const user = userEvent.setup();
+    renderCancellation();
+    await user.click(screen.getByLabelText('Espera muy larga'));
+    await user.click(screen.getByRole('button', { name: 'Cancelar viaje' }));
+    await user.click(screen.getByRole('button', { name: 'Sí, cancelar' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo completar la acción. Inténtalo de nuevo en unos momentos.');
+    expect(document.body.textContent).not.toMatch(/SQL|constraint|cancelaciones_pkey|conflicto/);
+    expect(screen.getByRole('button', { name: 'Cancelar viaje' })).toBeEnabled();
+  });
+
+  it('no cancela si el RPC informa que la cuenta está pausada', async () => {
+    mockRpc({ cancel_service: { data: [{ exito: false, mensaje: 'Cuenta en pausa temporal' }], error: null } });
+    const user = userEvent.setup();
+    renderCancellation();
+    await user.click(screen.getByLabelText('Espera muy larga'));
+    await user.click(screen.getByRole('button', { name: 'Cancelar viaje' }));
+    await user.click(screen.getByRole('button', { name: 'Sí, cancelar' }));
+
+    expect(await screen.findByText('Cuenta en pausa temporal')).toBeInTheDocument();
+    expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/viaje/ride-1/cancelar');
+    expect(supabaseMock.from).not.toHaveBeenCalled();
+  });
+
+  it('permite mantener el viaje sin efectuar cambios', async () => {
+    const user = userEvent.setup();
+    renderCancellation();
+    await user.click(screen.getByRole('button', { name: 'Mantener viaje' }));
+    expect(supabaseMock.from).not.toHaveBeenCalled();
+    expect(supabaseMock.rpc).not.toHaveBeenCalledWith('cancel_service', expect.anything());
+    expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/viaje/ride-1/cancelar');
+  });
+
+  async function cancelWith(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByLabelText('Cambio de planes'));
+    await user.click(screen.getByRole('button', { name: 'Cancelar viaje' }));
+    await user.click(screen.getByRole('button', { name: 'Sí, cancelar' }));
+  }
+
+  it('exige un motivo antes de poder cancelar', async () => {
+    renderCancellation();
+    expect(screen.getByRole('button', { name: 'Cancelar viaje' })).toBeDisabled();
+  });
+
+  it.each([
+    [1, 'aviso', 'Tu servicio fue cancelado. Recuerda que las cancelaciones frecuentes pueden generar restricciones temporales.'],
+    [3, 'aviso', 'Tu servicio fue cancelado. Recuerda que las cancelaciones frecuentes pueden generar restricciones temporales.'],
+    [4, 'advertencia', 'Has acumulado cuatro cancelaciones atribuibles en los últimos 30 días. Una nueva cancelación podría generar una pausa temporal.'],
+  ])('muestra el mensaje real de la cancelación %i (%s)', async (numero, nivel, mensaje) => {
+    mockRpc({ cancel_service: { data: [{ exito: true, numero_cancelacion: numero, nivel, pausa_activa: false, pausa_hasta: null, mensaje: 'x' }], error: null } });
+    const user = userEvent.setup();
+    renderCancellation();
+    await cancelWith(user);
+    expect(await screen.findByRole('status')).toHaveTextContent(mensaje);
+    expect(screen.getByRole('heading', { name: 'Viaje cancelado' })).toHaveFocus();
+  });
+
+  it('la quinta cancelación informa la pausa de 24 horas con su vencimiento y opciones de ayuda', async () => {
+    mockRpc({ cancel_service: { data: [{ exito: true, numero_cancelacion: 5, nivel: 'pausa', pausa_activa: true, pausa_hasta: '2026-12-16T18:00:00Z', mensaje: 'x' }], error: null } });
+    const user = userEvent.setup();
+    renderCancellation();
+    await cancelWith(user);
+    expect(await screen.findByRole('status')).toHaveTextContent('Tu cuenta tiene una pausa temporal de 24 horas para solicitar nuevos servicios.');
+    expect(screen.getByRole('status')).toHaveTextContent('La pausa termina el');
+    await user.click(screen.getByRole('button', { name: 'Consultar mi historial' }));
+    expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/viajes');
+  });
+
+  it('muestra la pausa activa y la pausa retirada según el resumen vigente del servidor', async () => {
+    mockRpc({ obtener_resumen_cancelaciones: { data: [{ contador_vigente: 5, nivel_vigente: 'pausa', pausa_activa: true, pausa_hasta: '2026-12-16T18:00:00Z', ventana_dias: 30 }], error: null } });
+    const first = renderCancellation();
+    expect(await screen.findByText(/pausa temporal para solicitar nuevos servicios hasta el/)).toBeInTheDocument();
+    first.unmount();
+
+    mockRpc({ obtener_resumen_cancelaciones: { data: [{ contador_vigente: 4, nivel_vigente: 'advertencia', pausa_activa: false, pausa_hasta: null, ventana_dias: 30, pausa_levantada_reciente: true }], error: null } });
+    renderCancellation();
+    expect(await screen.findByText('Tu caso fue revisado y la pausa por cancelaciones fue retirada.')).toBeInTheDocument();
+  });
+
+  it('una pausa vencida sin reversión muestra solo el contador vigente real', async () => {
+    mockRpc({ obtener_resumen_cancelaciones: { data: [{ contador_vigente: 2, nivel_vigente: 'aviso', pausa_activa: false, pausa_hasta: null, ventana_dias: 30, pausa_levantada_reciente: false }], error: null } });
+    renderCancellation();
+    expect(await screen.findByText(/Tienes 2 cancelaciones atribuibles en los últimos 30 días/i)).toBeInTheDocument();
+  });
+
+  it('traduce errores de red y de autorización sin mostrar detalles técnicos', async () => {
+    const user = userEvent.setup();
+    mockRpc({ cancel_service: { data: null, error: new TypeError('Failed to fetch') } });
+    const first = renderCancellation();
+    await cancelWith(user);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.');
+    first.unmount();
+
+    mockRpc({ cancel_service: { data: null, error: Object.assign(new Error('permission denied for function cancel_service'), { code: '42501' }) } });
+    renderCancellation();
+    await cancelWith(user);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No tienes autorización para realizar esta acción.');
+    expect(document.body.textContent).not.toMatch(/permission denied|cancel_service|42501/);
+  });
+
+  it('evita el doble envío mientras la cancelación está en curso', async () => {
+    let resolveCancel: (value: unknown) => void = () => undefined;
+    supabaseMock.rpc.mockImplementation((name: string) => name === 'cancel_service'
+      ? new Promise(resolve => { resolveCancel = resolve; })
+      : Promise.resolve({ data: [], error: null }));
+    const user = userEvent.setup();
+    renderCancellation();
+    await user.click(screen.getByLabelText('Cambio de planes'));
+    await user.click(screen.getByRole('button', { name: 'Cancelar viaje' }));
+    const confirm = screen.getByRole('button', { name: 'Sí, cancelar' });
+    await user.click(confirm);
+    await user.click(confirm).catch(() => undefined);
+    resolveCancel({ data: [{ exito: true, numero_cancelacion: 1, nivel: 'aviso', pausa_activa: false }], error: null });
+    expect(await screen.findByText('Tu servicio fue cancelado. Recuerda que las cancelaciones frecuentes pueden generar restricciones temporales.')).toBeInTheDocument();
+    expect(supabaseMock.rpc.mock.calls.filter(call => call[0] === 'cancel_service')).toHaveLength(1);
+  });
+});

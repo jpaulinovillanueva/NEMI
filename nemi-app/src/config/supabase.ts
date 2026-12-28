@@ -7,4 +7,12 @@ if (!supabaseUrl || !supabaseKey) {
   console.warn('Supabase credentials not configured');
 }
 
-export const supabase = createClient(supabaseUrl, supabaseKey);
+const isVitest = import.meta.env.MODE === 'test';
+
+export const supabase = createClient(supabaseUrl, supabaseKey, {
+  auth: {
+    autoRefreshToken: !isVitest,
+    persistSession: !isVitest,
+    ...(isVitest ? { storageKey: `nemi-vitest-${Math.random().toString(36).slice(2)}` } : {}),
+  },
+});

@@ -1,394 +1,242 @@
-import { describe, it, expect } from 'vitest';
-import { getTestClient, logRLSResult } from '../helpers/rls-auth';
+import { randomUUID } from 'node:crypto';
+import { afterAll, describe, expect, it } from 'vitest';
+import { getTestClient, logRLSResult, TEST_USERS } from '../helpers/rls-auth';
+import { closePool, queryAsServiceRole } from '../helpers/pg-direct';
 
-/**
- * INTEGRATION TESTS - CANCELATION LOGIC (3/4/5 RULE)
- * 
- * Rule:
- *   Cancelations 1-3: Warning only
- *   Cancelation 4: Warning
- *   Cancelation 5: Pause 24 hours
- *   Window: 30 days rolling
- * 
- * These tests verify the backend logic in PostgreSQL.
- */
+type UserKey = keyof typeof TEST_USERS;
 
-describe('Cancelation Logic - 3/4/5 Rule', () => {
-  describe('Cancelation Count in 30-Day Window', () => {
-    it('Contar cancelaciones en ventana móvil de 30 días', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data: cancelaciones, error } = await client
-        .from('cancelaciones')
-        .select('*')
-        .gte('fecha_cancelacion', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(cancelaciones),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(cancelaciones)).toBe(true);
-    });
+async function createTripFixture(userKey: UserKey) {
+  const user = TEST_USERS[userKey];
+  const profile = await queryAsServiceRole(
+    `SELECT profile.id, profile.region_id, passenger.id AS passenger_id
+     FROM public.perfiles profile
+     JOIN public.pasajeros passenger ON passenger.perfil_id = profile.id
+     WHERE profile.email = $1`,
+    [user.email],
+  );
+  if (profile.rows.length !== 1) throw new Error(`No hay perfil pasajero local para ${user.email}.`);
 
-    it('Cancelación 1-3 permite continuar', async () => {
-      const client = await getTestClient('pasajero_a');
-      const motivo = 'Cambié de opinión';
-      
-      const { data, error } = await client.rpc('crear_cancelacion', {
-        viaje_id: 'test-viaje-001',
-        motivo: motivo,
-      });
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'RPC',
-        esperado: 'permitido',
-        exitoso: !error,
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(data).toBeDefined();
-    });
+  const trip = await queryAsServiceRole(
+    `INSERT INTO public.viajes (
+       pasajero_id, origen_lat, origen_lng, origen_referencia,
+       destino_lat, destino_lng, destino_referencia, distancia_km,
+       tarifa_base, tarifa_por_km, tarifa_total, tarifa_chofer,
+       tarifa_plataforma, estado
+     ) VALUES ($1, 18.7881, -98.9032, 'Fixture de cancelación',
+       18.7891, -98.9042, 'Destino fixture', 1, 15, 6, 21, 18, 3, 'asignado')
+     RETURNING id`,
+    [profile.rows[0].passenger_id],
+  );
+  return { id: trip.rows[0].id as string, userId: profile.rows[0].id as string, regionId: profile.rows[0].region_id as string };
+}
 
-    it('Cancelación 4 genera advertencia', async () => {
-      const client = await getTestClient('pasajero_b');
-      
-      const { data, error } = await client.rpc('crear_cancelacion', {
-        viaje_id: 'test-viaje-002',
-        motivo: 'Cambié de planes',
-      });
-      
-      logRLSResult({
-        usuario: 'pasajero_b',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'RPC',
-        esperado: 'permitido',
-        exitoso: !error,
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(data).toBeDefined();
-    });
+async function seedCancellations(
+  userKey: UserKey,
+  count: number,
+  options: { oldCount?: number; revertedCount?: number } = {},
+) {
+  const user = TEST_USERS[userKey];
+  const profile = await queryAsServiceRole(
+    'SELECT id, region_id FROM public.perfiles WHERE email = $1',
+    [user.email],
+  );
+  if (profile.rows.length !== 1) throw new Error(`No hay perfil local para ${user.email}.`);
 
-    it('Cancelación 5 bloquea por 24 horas', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data, error } = await client.rpc('crear_cancelacion', {
-        viaje_id: 'test-viaje-003',
-        motivo: 'No quiero viajar',
-      });
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'RPC',
-        esperado: error ? 'rechazado' : 'permitido',
-        exitoso: true,
-        error: error?.message,
-      });
-      
-      expect(typeof data !== 'undefined' || error !== null).toBe(true);
-    });
+  await queryAsServiceRole('DELETE FROM public.cancelaciones WHERE usuario_id = $1', [profile.rows[0].id]);
+  const entries = [
+    ...Array.from({ length: count }, () => ({ old: false, reverted: false })),
+    ...Array.from({ length: options.oldCount ?? 0 }, () => ({ old: true, reverted: false })),
+    ...Array.from({ length: options.revertedCount ?? 0 }, () => ({ old: false, reverted: true })),
+  ];
+  for (const [index, entry] of entries.entries()) {
+    await queryAsServiceRole(
+      `INSERT INTO public.cancelaciones (
+         usuario_id, region_id, tipo_servicio, id_servicio, motivo,
+         atribuible, revertida, numero_en_30d, nivel, creado_en, actualizado_en
+       ) VALUES ($1, $2, 'viaje', $3, 'Fixture previo', true, $4, $5, 'aviso',
+         CASE WHEN $6 THEN now() - interval '31 days' ELSE now() - ($7 || ' minutes')::interval END,
+         now())`,
+      [
+        profile.rows[0].id,
+        profile.rows[0].region_id,
+        randomUUID(),
+        entry.reverted,
+        index + 1,
+        entry.old,
+        index,
+      ],
+    );
+  }
+  return { userId: profile.rows[0].id as string };
+}
+
+async function cancel(userKey: UserKey, tripId: string, options: {
+  attributable?: boolean;
+  idempotencyKey?: string;
+} = {}) {
+  const client = await getTestClient(userKey);
+  const result = await client.rpc('cancel_service', {
+    p_id_servicio: tripId,
+    p_tipo_servicio: 'viaje',
+    p_motivo: 'Prueba sintética local',
+    ...(options.attributable === undefined ? {} : { p_atribuible: options.attributable }),
+    p_idempotency_key: options.idempotencyKey ?? randomUUID(),
+  });
+  return { client, result };
+}
+
+function logCancellation(userKey: UserKey, expected: 'permitido' | 'rechazado', result: {
+  data: unknown;
+  error: { message?: string; code?: string; status?: number | null } | null;
+  status?: number;
+}) {
+  const entry = Array.isArray(result.data) ? result.data[0] as { exito?: boolean } | undefined : undefined;
+  logRLSResult({
+    usuario: userKey,
+    rol: TEST_USERS[userKey].role,
+    region: TEST_USERS[userKey].region,
+    tabla: 'rpc.cancel_service',
+    operacion: 'RPC',
+    esperado: expected,
+    exitoso: expected === 'permitido' ? !result.error && entry?.exito === true : !result.error && entry?.exito === false,
+    status: result.status ?? result.error?.status ?? null,
+    error: result.error ? `${result.error.code ?? 'error'}: ${result.error.message}` : undefined,
+  });
+}
+
+afterAll(async () => {
+  await queryAsServiceRole(
+    `DELETE FROM public.cancelaciones
+     WHERE usuario_id = (SELECT id FROM public.perfiles WHERE email = $1)`,
+    [TEST_USERS.pasajero_a.email],
+  );
+  await closePool();
+});
+
+describe('Cancelaciones reales por RPC y política de 30 días', () => {
+  it.each([1, 3])('cancelación %i se registra sin activar pausa', async (count) => {
+    await seedCancellations('pasajero_a', count - 1);
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id);
+    const entry = result.data?.[0];
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(entry?.numero_cancelacion).toBe(count);
+    expect(entry?.pausa_activa).toBe(false);
   });
 
-  describe('Pausa de 24 Horas', () => {
-    it('Usuario en pausa no puede crear nuevas solicitudes', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data: pausas, error } = await client
-        .from('pausas_usuario')
-        .select('*')
-        .gt('fecha_inicio', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'pausas_usuario',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(pausas),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(pausas)).toBe(true);
-    });
-
-    it('Usuario en pausa no puede aceptar viajes (chofer)', async () => {
-      const client = await getTestClient('chofer_a');
-      
-      const { data: pausas, error } = await client
-        .from('pausas_usuario')
-        .select('*')
-        .single();
-      
-      if (!error) {
-        logRLSResult({
-          usuario: 'chofer_a',
-          rol: 'chofer',
-          tabla: 'pausas_usuario',
-          operacion: 'SELECT',
-          esperado: 'permitido',
-          exitoso: !error,
-          error: error?.message,
-        });
-      }
-      
-      expect(Array.isArray(pausas) || pausas === null || error).toBe(true);
-    });
-
-    it('Pausa expira después de 24 horas', async () => {
-      const client = await getTestClient('pasajero_a');
-      const expiredTime = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
-      
-      const { data: pausas, error } = await client
-        .from('pausas_usuario')
-        .select('*')
-        .lt('fecha_inicio', expiredTime);
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'pausas_usuario',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(pausas),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(pausas)).toBe(true);
-    });
-
-    it('Pausa actualizada al quinto intent', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { _data, error } = await client
-        .from('pausas_usuario')
-        .select('fecha_inicio');
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'pausas_usuario',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error,
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-    });
+  it('la cancelación 4 genera advertencia', async () => {
+    await seedCancellations('pasajero_a', 3);
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id);
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(result.data?.[0]?.numero_cancelacion).toBe(4);
+    expect(result.data?.[0]?.nivel).toBe('advertencia');
   });
 
-  describe('Cancelation Window (30 days rolling)', () => {
-    it('Cancelaciones fuera de 30 días no se cuentan', async () => {
-      const client = await getTestClient('pasajero_a');
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      
-      const { data: recentCancelaciones, error } = await client
-        .from('cancelaciones')
-        .select('*')
-        .gte('fecha_cancelacion', thirtyDaysAgo);
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(recentCancelaciones),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(recentCancelaciones)).toBe(true);
-      if (recentCancelaciones) {
-        expect(recentCancelaciones.every((c: any) => new Date(c.fecha_cancelacion) >= new Date(thirtyDaysAgo))).toBe(true);
-      }
-    });
-
-    it('Ventana es móvil (rolling window)', async () => {
-      const client = await getTestClient('pasajero_b');
-      
-      const { data: cancelacionesInWindow, error: error1 } = await client
-        .from('cancelaciones')
-        .select('fecha_cancelacion')
-        .gte('fecha_cancelacion', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
-      
-      const { data: allCancelaciones, error: error2 } = await client
-        .from('cancelaciones')
-        .select('fecha_cancelacion');
-      
-      logRLSResult({
-        usuario: 'pasajero_b',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error1 && !error2,
-        error: error1?.message || error2?.message,
-      });
-      
-      expect(error1).toBeNull();
-      expect(error2).toBeNull();
-      expect(Array.isArray(cancelacionesInWindow)).toBe(true);
-      expect(Array.isArray(allCancelaciones)).toBe(true);
-    });
+  it('la cancelación 5 activa una pausa de 24 horas', async () => {
+    await seedCancellations('pasajero_a', 4);
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id);
+    const pauseUntil = result.data?.[0]?.pausa_hasta ? new Date(result.data[0].pausa_hasta).getTime() : 0;
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(result.data?.[0]?.numero_cancelacion).toBe(5);
+    expect(result.data?.[0]?.nivel).toBe('pausa');
+    expect(result.data?.[0]?.pausa_activa).toBe(true);
+    expect(pauseUntil - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(pauseUntil - Date.now()).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
   });
 
-  describe('Cancelation Reversal by Support', () => {
-    it('Soporte puede revertir cancelación', async () => {
-      const client = await getTestClient('soporte_jonacatepec');
-      
-      const { data: cancelaciones, error } = await client
-        .from('cancelaciones')
-        .select('id, estado')
-        .limit(1);
-      
-      logRLSResult({
-        usuario: 'soporte_jonacatepec',
-        rol: 'soporte',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(cancelaciones),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(cancelaciones)).toBe(true);
-    });
-
-    it('Revertir cancelación puede levantar pausa prematuramente', async () => {
-      const client = await getTestClient('soporte_jonacatepec');
-      
-      const { data, error } = await client
-        .from('cancelaciones')
-        .select('id')
-        .eq('estado', 'revertida')
-        .limit(1);
-      
-      logRLSResult({
-        usuario: 'soporte_jonacatepec',
-        rol: 'soporte',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(data),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(data)).toBe(true);
-    });
+  it('bloquea nuevas cancelaciones durante una pausa activa', async () => {
+    await seedCancellations('pasajero_a', 4);
+    const initialTrip = await createTripFixture('pasajero_a');
+    const initial = await cancel('pasajero_a', initialTrip.id);
+    expect(initial.result.error).toBeNull();
+    const blockedTrip = await createTripFixture('pasajero_a');
+    const blocked = await cancel('pasajero_a', blockedTrip.id);
+    logCancellation('pasajero_a', 'rechazado', blocked.result);
+    expect(blocked.result.error).toBeNull();
+    expect(blocked.result.data?.[0]?.exito).toBe(false);
+    expect(blocked.result.data?.[0]?.pausa_activa).toBe(true);
   });
 
-  describe('Motivo de Cancelación (Tracking)', () => {
-    it('Registrar motivo de cancelación', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data, error } = await client.rpc('crear_cancelacion', {
-        viaje_id: 'test-viaje-004',
-        motivo: 'Chofer no llegó',
-      });
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'RPC',
-        esperado: 'permitido',
-        exitoso: !error,
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(data).toBeDefined();
-    });
-
-    it('Dashboard mostrar análisis de motivos', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data: cancelaciones, error } = await client
-        .from('cancelaciones')
-        .select('motivo, count(*)')
-        .gte('fecha_cancelacion', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(cancelaciones),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(cancelaciones) || cancelaciones === null).toBe(true);
-    });
+  it('una pausa vencida deja de bloquear el RPC', async () => {
+    await seedCancellations('pasajero_a', 4);
+    const initialTrip = await createTripFixture('pasajero_a');
+    const initial = await cancel('pasajero_a', initialTrip.id);
+    expect(initial.result.error).toBeNull();
+    const { userId } = await seedCancellations('pasajero_a', 5);
+    await queryAsServiceRole(
+      `UPDATE public.cancelaciones
+       SET pausa_desde = now() - interval '24 hours',
+           pausa_hasta = now() - interval '1 minute',
+           numero_en_30d = 5,
+           nivel = 'pausa'
+       WHERE id = (
+         SELECT id FROM public.cancelaciones
+         WHERE usuario_id = $1 ORDER BY creado_en DESC LIMIT 1
+       )`,
+      [userId],
+    );
+    const client = initial.client;
+    const pause = await client.rpc('has_active_pause_window', { p_usuario_id: userId });
+    expect(pause.error).toBeNull();
+    expect(pause.data?.[0]?.pausa_activa).toBe(false);
+    const nextTrip = await createTripFixture('pasajero_a');
+    const next = await cancel('pasajero_a', nextTrip.id);
+    logCancellation('pasajero_a', 'permitido', next.result);
+    expect(next.result.error).toBeNull();
+    expect(next.result.data?.[0]?.exito).toBe(true);
   });
 
-  describe('Frontend Validation', () => {
-    it('Frontend debe validar pausa antes de crear solicitud', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data: pausas, error } = await client
-        .from('pausas_usuario')
-        .select('*')
-        .gt('fecha_inicio', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'pausas_usuario',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(pausas),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(pausas)).toBe(true);
-    });
+  it('las cancelaciones de más de 30 días no se contabilizan', async () => {
+    await seedCancellations('pasajero_a', 0, { oldCount: 4 });
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id);
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(result.data?.[0]?.numero_cancelacion).toBe(1);
+  });
 
-    it('Mostrar contador de cancelaciones en UI', async () => {
-      const client = await getTestClient('pasajero_a');
-      
-      const { data: cancelaciones, error } = await client
-        .from('cancelaciones')
-        .select('id')
-        .gte('fecha_cancelacion', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
-      
-      logRLSResult({
-        usuario: 'pasajero_a',
-        rol: 'pasajero',
-        tabla: 'cancelaciones',
-        operacion: 'SELECT',
-        esperado: 'permitido',
-        exitoso: !error && Array.isArray(cancelaciones),
-        error: error?.message,
-      });
-      
-      expect(error).toBeNull();
-      expect(Array.isArray(cancelaciones)).toBe(true);
-      if (cancelaciones) {
-        expect(cancelaciones.length >= 0).toBe(true);
-      }
-    });
+  it('F-01: un p_atribuible=false enviado por el cliente se ignora y la cancelación cuenta', async () => {
+    const { userId } = await seedCancellations('pasajero_a', 2);
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id, { attributable: false });
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(result.data?.[0]?.numero_cancelacion).toBe(3);
+    const stored = await queryAsServiceRole(
+      'SELECT atribuible, revertida, numero_en_30d FROM public.cancelaciones WHERE usuario_id = $1 AND id_servicio = $2',
+      [userId, trip.id],
+    );
+    expect(stored.rows).toEqual([{ atribuible: true, revertida: false, numero_en_30d: 3 }]);
+  });
+
+  it('las cancelaciones revertidas se excluyen del contador', async () => {
+    await seedCancellations('pasajero_a', 2, { revertedCount: 2 });
+    const trip = await createTripFixture('pasajero_a');
+    const { result } = await cancel('pasajero_a', trip.id);
+    logCancellation('pasajero_a', 'permitido', result);
+    expect(result.error).toBeNull();
+    expect(result.data?.[0]?.numero_cancelacion).toBe(3);
+  });
+
+  it('repetir idempotency_key devuelve el mismo resultado sin duplicar la cancelación', async () => {
+    const { userId } = await seedCancellations('pasajero_a', 0);
+    const trip = await createTripFixture('pasajero_a');
+    const idempotencyKey = randomUUID();
+    const first = await cancel('pasajero_a', trip.id, { idempotencyKey });
+    const second = await cancel('pasajero_a', trip.id, { idempotencyKey });
+    logCancellation('pasajero_a', 'permitido', second.result);
+    expect(first.result.error).toBeNull();
+    expect(second.result.error).toBeNull();
+    expect(second.result.data?.[0]?.numero_cancelacion).toBe(1);
+    const count = await queryAsServiceRole(
+      'SELECT count(*)::int AS count FROM public.cancelaciones WHERE usuario_id = $1 AND idempotency_key = $2',
+      [userId, idempotencyKey],
+    );
+    expect(count.rows[0].count).toBe(1);
   });
 });

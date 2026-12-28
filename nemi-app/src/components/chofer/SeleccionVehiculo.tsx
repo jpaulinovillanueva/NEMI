@@ -9,16 +9,16 @@ interface Vehiculo {
   id: string;
   placa: string;
   tipo: string;
-  modelo: string;
-  color: string;
-  capacidad_personas: number;
-  foto_vehiculo_url?: string;
+  chasis: string;
+  foto_unidad: string | null;
   relacion: string;
 }
 
 export const SeleccionVehiculo: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
+  const usuarioId = usuario?.id;
+  const [choferId, setChoferId] = useState<string | null>(null);
   const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -29,24 +29,33 @@ export const SeleccionVehiculo: React.FC = () => {
       setLoading(true);
       setError('');
 
-      // Obtener vehículos vinculados al usuario
+      if (!usuarioId) throw new Error('Se requiere una sesión de chofer.');
+
+      const { data: chofer, error: driverError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuarioId)
+        .single();
+      if (driverError) throw driverError;
+      setChoferId(chofer.id);
+
       const { data, error: dbError } = await supabase
-        .from('persona_vehiculo')
+        .from('asignaciones_vehiculo')
         .select(`
           vehiculo_id,
-          relacion,
+          tipo_relacion,
           vehiculos!inner(
             id,
             placa,
             tipo,
-            modelo,
-            color,
-            capacidad_personas,
-            foto_vehiculo_url
+            chasis,
+            foto_unidad,
+            activo
           )
         `)
-        .eq('usuario_id', usuario?.id)
-        .eq('vehiculos.estado', 'activo');
+        .eq('chofer_id', chofer.id)
+        .eq('activo', true)
+        .eq('vehiculos.activo', true);
 
       if (dbError) throw dbError;
 
@@ -61,11 +70,9 @@ export const SeleccionVehiculo: React.FC = () => {
         id: item.vehiculos.id,
         placa: item.vehiculos.placa,
         tipo: item.vehiculos.tipo,
-        modelo: item.vehiculos.modelo,
-        color: item.vehiculos.color,
-        capacidad_personas: item.vehiculos.capacidad_personas,
-        foto_vehiculo_url: item.vehiculos.foto_vehiculo_url,
-        relacion: item.relacion,
+        chasis: item.vehiculos.chasis,
+        foto_unidad: item.vehiculos.foto_unidad,
+        relacion: item.tipo_relacion,
       }));
 
       setVehiculos(vehiculosTransformados);
@@ -76,24 +83,26 @@ export const SeleccionVehiculo: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [usuario]);
+  }, [usuarioId]);
 
   useEffect(() => {
-    if (!usuario) return;
+    if (!usuarioId) return;
     cargarVehiculos();
-  }, [usuario, cargarVehiculos]);
+  }, [usuarioId, cargarVehiculos]);
 
   const handleSeleccionar = async (vehiculoId: string) => {
     setSeleccionando(true);
 
     try {
-      // Verificar que no haya otro turno activo para este chofer
-      const { data: turnoActivo } = await supabase
+      if (!choferId) throw new Error('No se pudo cargar el perfil de chofer.');
+
+      const { data: turnoActivo, error: turnoError } = await supabase
         .from('turnos_chofer')
         .select('id')
-        .eq('usuario_id', usuario?.id)
+        .eq('chofer_id', choferId)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
+      if (turnoError) throw turnoError;
 
       if (turnoActivo) {
         setError('Ya tienes un turno activo. Ciérralo antes de cambiar de vehículo.');
@@ -159,9 +168,9 @@ export const SeleccionVehiculo: React.FC = () => {
               >
                 <div className="p-6">
                   <div className="flex gap-6">
-                    {vehiculo.foto_vehiculo_url ? (
+                    {vehiculo.foto_unidad ? (
                       <img
-                        src={vehiculo.foto_vehiculo_url}
+                        src={vehiculo.foto_unidad}
                         alt={vehiculo.placa}
                         className="w-32 h-32 object-cover rounded-lg"
                       />
@@ -176,9 +185,7 @@ export const SeleccionVehiculo: React.FC = () => {
 
                       <div className="space-y-1 text-gray-700 mb-4">
                         <p><strong>Tipo:</strong> {vehiculo.tipo}</p>
-                        <p><strong>Modelo:</strong> {vehiculo.modelo}</p>
-                        <p><strong>Color:</strong> {vehiculo.color}</p>
-                        <p><strong>Capacidad:</strong> {vehiculo.capacidad_personas} personas</p>
+                        <p><strong>Chasis:</strong> {vehiculo.chasis}</p>
                         <p><strong>Relación:</strong> {vehiculo.relacion}</p>
                       </div>
 

@@ -68,11 +68,19 @@ CREATE POLICY "cancelaciones_insert_own_service" ON cancelaciones
     AND (
       -- Validar que el usuario es propietario del servicio
       (tipo_servicio = 'viaje' AND EXISTS (
-        SELECT 1 FROM viajes WHERE id = id_servicio AND usuario_id = auth.uid()
+        SELECT 1
+        FROM viajes viaje
+        JOIN pasajeros pasajero ON pasajero.id = viaje.pasajero_id
+        WHERE viaje.id = id_servicio
+          AND pasajero.perfil_id = auth.uid()
       ))
       OR
       (tipo_servicio = 'pedido' AND EXISTS (
-        SELECT 1 FROM pedidos WHERE id = id_servicio AND usuario_id = auth.uid()
+        SELECT 1
+        FROM pedidos pedido
+        JOIN comercios comercio ON comercio.id = pedido.comercio_id
+        WHERE pedido.id = id_servicio
+          AND comercio.perfil_id = auth.uid()
       ))
     )
   );
@@ -106,17 +114,22 @@ DECLARE
   v_pausa_fecha timestamp with time zone;
   v_ahora timestamp with time zone;
 BEGIN
-  v_ahora := now() AT TIME ZONE 'UTC';
+  IF p_usuario_id IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'No puedes consultar la pausa de otro usuario'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_ahora := now();
   
   -- Obtener la pausa más reciente (si existe)
-  SELECT pausa_hasta INTO v_pausa_fecha
-  FROM cancelaciones
-  WHERE usuario_id = p_usuario_id
-    AND pausa_desde IS NOT NULL
-    AND pausa_hasta IS NOT NULL
-    AND numero_en_30d >= 5  -- Pausa aplicada en cancelación 5+
-    AND revertida = false
-  ORDER BY creado_en DESC
+  SELECT c.pausa_hasta INTO v_pausa_fecha
+  FROM cancelaciones c
+  WHERE c.usuario_id = p_usuario_id
+    AND c.pausa_desde IS NOT NULL
+    AND c.pausa_hasta IS NOT NULL
+    AND c.numero_en_30d >= 5
+    AND c.revertida = false
+  ORDER BY c.creado_en DESC
   LIMIT 1;
   
   pausa_activa := (v_pausa_fecha IS NOT NULL AND v_ahora < v_pausa_fecha);
@@ -128,7 +141,7 @@ BEGIN
   
   RETURN NEXT;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 -- =====================================================
 -- RPC TRANSACCIONAL: CANCELAR SERVICIO
@@ -167,7 +180,7 @@ DECLARE
   v_cancelacion_id uuid;
   v_ya_existe boolean;
 BEGIN
-  v_ahora := now() AT TIME ZONE 'UTC';
+  v_ahora := now();
   v_usuario_id := auth.uid();
   
   -- Validar autenticación
@@ -180,15 +193,17 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext(v_usuario_id::text)::bigint);
   
   -- Validar idempotencia
   IF p_idempotency_key IS NOT NULL THEN
-    SELECT id INTO v_cancelacion_id
-    FROM cancelaciones
-    WHERE idempotency_key = p_idempotency_key
-      AND usuario_id = v_usuario_id
-      AND tipo_servicio = p_tipo_servicio
-      AND id_servicio = p_id_servicio
+    SELECT c.id INTO v_cancelacion_id
+    FROM cancelaciones c
+    WHERE c.idempotency_key = p_idempotency_key
+      AND c.usuario_id = v_usuario_id
+      AND c.tipo_servicio = p_tipo_servicio
+      AND c.id_servicio = p_id_servicio
     LIMIT 1;
     
     IF v_cancelacion_id IS NOT NULL THEN
@@ -198,17 +213,17 @@ BEGIN
   
   -- Si ya existe y es idempotent, retornar sin error
   IF v_ya_existe THEN
-    SELECT numero_en_30d, 
+    SELECT c.numero_en_30d, 
            CASE 
-             WHEN numero_en_30d <= 3 THEN 'aviso'
-             WHEN numero_en_30d = 4 THEN 'advertencia'
+             WHEN c.numero_en_30d <= 3 THEN 'aviso'
+             WHEN c.numero_en_30d = 4 THEN 'advertencia'
              ELSE 'pausa'
            END,
-           pausa_hasta,
-           pausa_desde IS NOT NULL AND pausa_hasta > v_ahora
+           c.pausa_hasta,
+           c.pausa_desde IS NOT NULL AND c.pausa_hasta > v_ahora
     INTO v_numero_en_30d, v_nivel, v_pausa_fecha, pausa_activa
-    FROM cancelaciones
-    WHERE id = v_cancelacion_id;
+    FROM cancelaciones c
+    WHERE c.id = v_cancelacion_id;
     
     exito := true;
     numero_cancelacion := v_numero_en_30d;
@@ -218,16 +233,44 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+
+  SELECT c.pausa_hasta INTO v_pausa_fecha
+  FROM cancelaciones c
+  WHERE c.usuario_id = v_usuario_id
+    AND c.pausa_desde IS NOT NULL
+    AND c.pausa_hasta > v_ahora
+    AND c.revertida = false
+  ORDER BY c.creado_en DESC
+  LIMIT 1;
+
+  IF v_pausa_fecha IS NOT NULL THEN
+    exito := false;
+    numero_cancelacion := 0;
+    nivel := 'error';
+    pausa_activa := true;
+    pausa_hasta := v_pausa_fecha;
+    mensaje := 'Cuenta en pausa temporal';
+    RETURN NEXT;
+    RETURN;
+  END IF;
   
   -- Validar pertenencia al servicio
   IF p_tipo_servicio = 'viaje' THEN
-    SELECT region_id INTO v_region_id
-    FROM viajes
-    WHERE id = p_id_servicio AND usuario_id = v_usuario_id;
+    SELECT perfil.region_id INTO v_region_id
+    FROM viajes viaje
+    JOIN pasajeros pasajero ON pasajero.id = viaje.pasajero_id
+    JOIN perfiles perfil ON perfil.id = pasajero.perfil_id
+    WHERE viaje.id = p_id_servicio
+      AND pasajero.perfil_id = v_usuario_id
+    FOR UPDATE OF viaje;
   ELSIF p_tipo_servicio = 'pedido' THEN
-    SELECT region_id INTO v_region_id
-    FROM pedidos
-    WHERE id = p_id_servicio AND usuario_id = v_usuario_id;
+    SELECT perfil.region_id INTO v_region_id
+    FROM pedidos pedido
+    JOIN comercios comercio ON comercio.id = pedido.comercio_id
+    JOIN perfiles perfil ON perfil.id = comercio.perfil_id
+    WHERE pedido.id = p_id_servicio
+      AND comercio.perfil_id = v_usuario_id
+    FOR UPDATE OF pedido;
   ELSE
     exito := false;
     numero_cancelacion := 0;
@@ -249,12 +292,15 @@ BEGIN
   END IF;
   
   -- Contar cancelaciones atribuibles en ventana de 30 días
-  SELECT COUNT(*) + 1 INTO v_numero_en_30d
-  FROM cancelaciones
-  WHERE usuario_id = v_usuario_id
-    AND atribuible = true
-    AND revertida = false
-    AND creado_en >= v_ahora - INTERVAL '30 days';
+  SELECT COUNT(*) INTO v_numero_en_30d
+  FROM cancelaciones c
+  WHERE c.usuario_id = v_usuario_id
+    AND c.atribuible = true
+    AND c.revertida = false
+    AND c.creado_en >= v_ahora - INTERVAL '30 days';
+  IF p_atribuible THEN
+    v_numero_en_30d := v_numero_en_30d + 1;
+  END IF;
   
   -- Determinar nivel
   v_nivel := CASE
@@ -300,7 +346,10 @@ BEGIN
   -- Actualizar estado del servicio
   IF p_tipo_servicio = 'viaje' THEN
     UPDATE viajes
-    SET estado = 'cancelado', actualizado_en = v_ahora
+    SET estado = 'cancelado',
+        razon_cancelacion = p_motivo,
+        quien_cancelo = 'pasajero',
+        actualizado_en = v_ahora
     WHERE id = p_id_servicio AND estado NOT IN ('cancelado', 'completado');
   ELSIF p_tipo_servicio = 'pedido' THEN
     UPDATE pedidos
@@ -311,6 +360,7 @@ BEGIN
   -- Retornar resultado
   exito := true;
   numero_cancelacion := v_numero_en_30d;
+  nivel := v_nivel;
   pausa_activa := (v_nivel = 'pausa');
   pausa_hasta := CASE WHEN v_nivel = 'pausa' THEN v_ahora + INTERVAL '24 hours' ELSE NULL END;
   mensaje := 'Cancelación registrada como ' || v_nivel;
@@ -323,5 +373,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- GRANT PERMISOS A USUARIOS AUTENTICADOS
 -- =====================================================
 
+REVOKE ALL ON FUNCTION cancel_service(uuid, varchar, varchar, boolean, varchar) FROM PUBLIC;
+REVOKE ALL ON FUNCTION has_active_pause_window(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION cancel_service(uuid, varchar, varchar, boolean, varchar) TO authenticated;
 GRANT EXECUTE ON FUNCTION has_active_pause_window(uuid) TO authenticated;

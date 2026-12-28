@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { useGeolocalizacion } from '../../hooks';
+import 'leaflet/dist/leaflet.css';
 
 interface MapaConPinProps {
   onUbicacionSeleccionada: (lat: number, lng: number) => void;

@@ -6,71 +6,76 @@ import { NavBar } from '../common/NavBar';
 import { Loading, ErrorState } from '../common/States';
 import type { Viaje } from '../../types/database';
 
+const ESTADOS_VIAJE: Viaje['estado'][] = ['asignado', 'en_camino', 'llegue', 'iniciado', 'completado'];
+
 export const ViajeEnProgreso: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { usuario: _usuario } = useAuth();
+  const { usuario } = useAuth();
+  const [choferId, setChoferId] = useState<string | null>(null);
   const [viaje, setViaje] = useState<Viaje | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actualizando, setActualizando] = useState(false);
 
   const cargarViaje = useCallback(async () => {
-    if (!id) return;
+    if (!id || !usuario) return;
     
     try {
       setError(null);
+      const { data: chofer, error: roleError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario.id)
+        .maybeSingle();
+
+      if (roleError) throw roleError;
+      if (!chofer) throw new Error('No tienes un perfil de chofer vinculado.');
+      setChoferId(chofer.id);
+
       const { data, error: err } = await supabase
         .from('viajes')
         .select('*')
         .eq('id', id)
-        .single();
+        .eq('chofer_id', chofer.id)
+        .maybeSingle();
 
       if (err) throw err;
+      if (!data) throw new Error('Viaje no encontrado o sin permisos para consultarlo.');
       setViaje(data);
     } catch (err) {
       console.error('Error cargando viaje:', err);
-      setError('Error al cargar viaje');
+      setError(err instanceof Error ? err.message : 'Error al cargar viaje');
     } finally {
       setCargando(false);
     }
-  }, [id]);
+  }, [id, usuario]);
 
   useEffect(() => {
-    if (id) {
-      cargarViaje();
-      // Recargar cada 3 segundos
-      const intervalo = setInterval(cargarViaje, 3000);
-      return () => clearInterval(intervalo);
+    if (!id || !usuario) {
+      setError('Se requiere una sesión de chofer y un viaje válido.');
+      setCargando(false);
+      return;
     }
-  }, [id, cargarViaje]);
+    void cargarViaje();
+    const intervalo = setInterval(() => void cargarViaje(), 3000);
+    return () => clearInterval(intervalo);
+  }, [id, usuario, cargarViaje]);
 
-  const cambiarEstado = async (nuevoEstado: string) => {
-    if (!id) return;
+  const cambiarEstado = async (nuevoEstado: Viaje['estado']) => {
+    if (!id || !choferId || actualizando) return;
     
     try {
       setActualizando(true);
       setError(null);
 
-      const ahora = new Date().toISOString();
-      const updateData: any = {
-        estado: nuevoEstado,
-        actualizado_en: ahora,
-      };
-
-      // Registrar timestamp de inicio o fin
-      if (nuevoEstado === 'iniciado') {
-        updateData.inicio_viaje = ahora;
-      } else if (nuevoEstado === 'completado') {
-        updateData.fin_viaje = ahora;
-      }
-
-      const { error: err } = await supabase
-        .from('viajes')
-        .update(updateData)
-        .eq('id', id);
+      const { data: actualizado, error: err } = await supabase.rpc('transicionar_estado_viaje', {
+        p_viaje_id: id,
+        p_nuevo_estado: nuevoEstado,
+      });
 
       if (err) throw err;
+      if (!actualizado) throw new Error('No se actualizó el viaje: ya no tienes acceso a este registro.');
 
       await cargarViaje();
 
@@ -103,14 +108,22 @@ export const ViajeEnProgreso: React.FC = () => {
     }
   };
 
-  const getSiguienteEstado = (estadoActual: string) => {
-    const flujo = ['asignado', 'en_camino', 'llegue', 'iniciado', 'completado'];
-    const indice = flujo.indexOf(estadoActual);
-    return flujo[indice + 1] || null;
+  const getSiguienteEstado = (estadoActual: Viaje['estado']) => {
+    const indice = ESTADOS_VIAJE.indexOf(estadoActual);
+    return ESTADOS_VIAJE[indice + 1] || null;
   };
 
   if (cargando) return <Loading />;
-  if (!viaje) return <ErrorState titulo="Viaje no encontrado" mensaje="" />;
+  if (!viaje) {
+    return (
+      <div>
+        <ErrorState titulo="Viaje no encontrado" mensaje={error || 'No se encontró el viaje.'} />
+        <button type="button" onClick={() => void cargarViaje()} className="mx-auto mt-3 block underline">
+          Reintentar
+        </button>
+      </div>
+    );
+  }
 
   const siguienteEstado = getSiguienteEstado(viaje.estado);
 
@@ -134,7 +147,7 @@ export const ViajeEnProgreso: React.FC = () => {
             {['asignado', 'en_camino', 'llegue', 'iniciado', 'completado'].map((estado, idx) => (
               <div key={estado} className="flex flex-col items-center">
                 <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition ${
-                  ['asignado', 'en_camino', 'llegue', 'iniciado', 'completado'].indexOf(viaje.estado) >= idx
+                  ESTADOS_VIAJE.indexOf(viaje.estado) >= idx
                     ? 'bg-green-900 text-white'
                     : 'bg-gray-300 text-gray-600'
                 }`}>
@@ -166,15 +179,24 @@ export const ViajeEnProgreso: React.FC = () => {
               <p className="font-bold text-green-900">{viaje.distancia_km.toFixed(2)} km</p>
             </div>
             <div>
-              <p className="text-sm text-gray-500">Tu tarifa</p>
-              <p className="font-bold text-green-900">${viaje.tarifa_chofer.toFixed(2)}</p>
+              <p className="text-sm text-gray-500">
+                {viaje.regla_precio_version === 'pasajero_v1' ? 'Total que recibes, sin comisión' : 'Tu tarifa'}
+              </p>
+              <p className="font-bold text-green-900">
+                ${Number(viaje.total_acordado ?? viaje.tarifa_chofer).toFixed(2)}
+              </p>
+              {viaje.regla_precio_version === 'pasajero_v1' && (
+                <p className="text-sm text-gray-600">
+                  ${Number(viaje.precio_por_pasajero ?? 0).toFixed(2)} por plaza · {viaje.plazas_ocupadas ?? 0} plazas
+                </p>
+              )}
             </div>
           </div>
         </div>
 
         {/* Error */}
         {error && (
-          <div className="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-lg text-sm">
+          <div role="alert" className="bg-red-50 border border-red-300 text-red-800 px-4 py-3 rounded-lg text-sm">
             {error}
           </div>
         )}

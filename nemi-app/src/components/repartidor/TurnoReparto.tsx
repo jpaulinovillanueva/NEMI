@@ -2,21 +2,21 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { repartidorService } from '../../services/repartidor';
 import { NavBar } from '../common/NavBar';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { Loading } from '../common/States';
 
 interface TurnoActivo {
   id: string;
-  estado: string;
-  fecha_inicio: string;
-  ubicacion_lat?: number;
-  ubicacion_lon?: number;
+  estado: 'activo';
+  inicio: string;
 }
 
 export const TurnoReparto: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
+  const usuarioId = usuario?.id;
   const [turnoActivo, setTurnoActivo] = useState<TurnoActivo | null>(null);
   const [loading, setLoading] = useState(true);
   const [iniciando, setIniciando] = useState(false);
@@ -27,24 +27,32 @@ export const TurnoReparto: React.FC = () => {
     try {
       setError('');
 
-      // Verificar turno activo
-      const { data: turno } = await supabase
+      if (!usuarioId) throw new Error('Se requiere una sesión de repartidor.');
+      const { data: repartidor, error: roleError } = await supabase
+        .from('repartidores')
+        .select('id')
+        .eq('perfil_id', usuarioId)
+        .maybeSingle();
+      if (roleError) throw roleError;
+      if (!repartidor) throw new Error('No hay un perfil de repartidor vinculado a esta cuenta.');
+
+      const { data: turno, error: turnoError } = await supabase
         .from('turnos_reparto')
         .select('*')
-        .eq('repartidor_id', usuario?.id)
+        .eq('repartidor_id', repartidor.id)
         .eq('estado', 'activo')
-        .single();
+        .maybeSingle();
+      if (turnoError) throw turnoError;
 
-      setTurnoActivo(turno || null);
+      setTurnoActivo(turno as TurnoActivo | null);
     } catch (err) {
-      // No es error si no encuentra turno
-      if (!(err instanceof Error && err.message.includes('no rows'))) {
-        setError('Error verificando turno');
-      }
+      const mensaje = err instanceof Error ? err.message : 'Error verificando turno';
+      setError(mensaje);
+      console.error('Error verificando turno:', err);
     } finally {
       setLoading(false);
     }
-  }, [usuario]);
+  }, [usuarioId]);
 
   const [ahora] = useState(() => new Date().getTime());
 
@@ -61,70 +69,16 @@ export const TurnoReparto: React.FC = () => {
     setIniciando(true);
 
     try {
-      // Obtener ubicación actual
-      let ubicacion = { lat: 0, lon: 0 };
-
-      if (navigator.geolocation) {
-        try {
-          const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 });
-          });
-
-          ubicacion = {
-            lat: position.coords.latitude,
-            lon: position.coords.longitude,
-          };
-        } catch (err) {
-          console.error('Error obteniendo ubicación:', err);
-        }
-      }
-
-      // Verificar que no haya otro turno activo
-      const { data: turnoExistente } = await supabase
-        .from('turnos_reparto')
+      const { data: repartidor, error: roleError } = await supabase
+        .from('repartidores')
         .select('id')
-        .eq('repartidor_id', usuario.id)
-        .eq('estado', 'activo')
-        .single();
+        .eq('perfil_id', usuario.id)
+        .maybeSingle();
+      if (roleError) throw roleError;
+      if (!repartidor) throw new Error('No hay un perfil de repartidor vinculado a esta cuenta.');
 
-      if (turnoExistente) {
-        throw new Error('Ya tienes un turno activo');
-      }
-
-      // Crear turno
-      const timestamp = new Date().getTime();
-      const { data: turnoCreado, error: turnoError } = await supabase
-        .from('turnos_reparto')
-        .insert([
-          {
-            repartidor_id: usuario.id,
-            estado: 'activo',
-            fecha_inicio: new Date().toISOString(),
-            ubicacion_lat: ubicacion.lat,
-            ubicacion_lon: ubicacion.lon,
-            idempotency_key: `turno-rept-${usuario.id}-${timestamp}`,
-          },
-        ])
-        .select()
-        .single();
-
-      if (turnoError) throw turnoError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            tipo_evento: 'turno_reparto_iniciado',
-            detalles: {
-              turno_id: turnoCreado.id,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-
-      setTurnoActivo(turnoCreado);
+      const turnoCreado = await repartidorService.crearTurnoReparto(repartidor.id);
+      setTurnoActivo(turnoCreado as TurnoActivo);
       navigate('/repartidor/dashboard');
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error iniciando turno';
@@ -142,50 +96,7 @@ export const TurnoReparto: React.FC = () => {
     setIniciando(true);
 
     try {
-      // Obtener ubicación actual
-      let ubicacionCierre = { lat: 0, lon: 0 };
-
-      if (navigator.geolocation) {
-        try {
-          const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 });
-          });
-
-          ubicacionCierre = {
-            lat: position.coords.latitude,
-            lon: position.coords.longitude,
-          };
-        } catch (err) {
-          console.error('Error obteniendo ubicación:', err);
-        }
-      }
-
-      // Actualizar turno
-      const { error: updateError } = await supabase
-        .from('turnos_reparto')
-        .update({
-          estado: 'cerrado',
-          fecha_cierre: new Date().toISOString(),
-          ubicacion_cierre_lat: ubicacionCierre.lat,
-          ubicacion_cierre_lon: ubicacionCierre.lon,
-        })
-        .eq('id', turnoActivo.id);
-
-      if (updateError) throw updateError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario?.id,
-            tipo_evento: 'turno_reparto_cerrado',
-            detalles: {
-              turno_id: turnoActivo.id,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
+      await repartidorService.cerrarTurnoReparto(turnoActivo.id);
 
       setTurnoActivo(null);
       navigate('/repartidor/dashboard');
@@ -208,7 +119,7 @@ export const TurnoReparto: React.FC = () => {
   }
 
   if (turnoActivo) {
-    const fechaInicio = new Date(turnoActivo.fecha_inicio);
+    const fechaInicio = new Date(turnoActivo.inicio);
     const duracion = Math.floor((ahora - fechaInicio.getTime()) / 60000);
 
     return (
@@ -229,9 +140,6 @@ export const TurnoReparto: React.FC = () => {
             <div className="bg-white rounded-lg p-4 space-y-3 font-mono text-sm">
               <p><strong>Desde:</strong> {fechaInicio.toLocaleTimeString()}</p>
               <p><strong>Duración:</strong> {duracion} minutos</p>
-              {turnoActivo.ubicacion_lat && (
-                <p><strong>Ubicación:</strong> {turnoActivo.ubicacion_lat.toFixed(4)}, {turnoActivo.ubicacion_lon?.toFixed(4)}</p>
-              )}
             </div>
           </div>
 
@@ -295,7 +203,6 @@ export const TurnoReparto: React.FC = () => {
           <ul className="space-y-2 text-blue-800">
             <li>✅ Estar vinculado a comercios</li>
             <li>✅ Conexión a Internet</li>
-            <li>✅ Localización activada</li>
             <li>✅ Batería suficiente</li>
             <li>✅ Vehículo listo (si es necesario)</li>
           </ul>
@@ -332,7 +239,7 @@ export const TurnoReparto: React.FC = () => {
       <ConfirmModal
         mostrar={showConfirm}
         titulo="Iniciar Turno"
-        mensaje="¿Iniciar tu turno de reparto? Tu ubicación será compartida mientras esté activo."
+        mensaje="¿Iniciar tu turno de reparto?"
         onConfirmar={handleInitiarTurno}
         onCancelar={() => setShowConfirm(false)}
       />

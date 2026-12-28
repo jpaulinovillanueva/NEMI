@@ -9,14 +9,13 @@ import { ConfirmModal } from '../common/ConfirmModal';
 interface Comercio {
   id: string;
   nombre: string;
-  categoria: string;
   estado: string;
 }
 
 interface Relacion {
   comercio_id: string;
   comercios: Comercio;
-  fecha_vinculacion: string;
+  fecha_inicio: string;
 }
 
 export const MisRelaciones: React.FC = () => {
@@ -37,26 +36,40 @@ export const MisRelaciones: React.FC = () => {
       setError('');
 
       const { data, error: dbError } = await supabase
-        .from('repartidor_comercio')
-        .select(`
-          comercio_id,
-          fecha_vinculacion,
-          comercios!inner(
-            id,
-            nombre,
-            categoria,
-            estado
-          )
-        `)
-        .eq('repartidor_id', usuario?.id);
+        .from('relaciones_repartidor_comercio')
+        .select('comercio_id, fecha_inicio')
+        .eq('repartidor_id', usuario?.id)
+        .eq('estado', 'activa');
 
       if (dbError) throw dbError;
 
-      const relacionesTransformadas = (data || []).map((item: any) => ({
-        comercio_id: item.comercio_id,
-        fecha_vinculacion: item.fecha_vinculacion,
-        comercios: item.comercios[0] || { id: '', nombre: '', categoria: '', estado: '' },
-      }));
+      const relacionesBase = data || [];
+      if (relacionesBase.length === 0) {
+        setRelaciones([]);
+        return;
+      }
+
+      const { data: comercios, error: comerciosError } = await supabase
+        .from('comercios')
+        .select('perfil_id, nombre_establecimiento, activo')
+        .in('perfil_id', relacionesBase.map(relacion => relacion.comercio_id));
+
+      if (comerciosError) throw comerciosError;
+      const comerciosPorPerfil = new Map(
+        (comercios || []).map(comercio => [comercio.perfil_id, comercio]),
+      );
+      const relacionesTransformadas = relacionesBase.map(relacion => {
+        const comercio = comerciosPorPerfil.get(relacion.comercio_id);
+        return {
+          comercio_id: relacion.comercio_id,
+          fecha_inicio: relacion.fecha_inicio,
+          comercios: {
+            id: relacion.comercio_id,
+            nombre: comercio?.nombre_establecimiento || 'Comercio',
+            estado: comercio?.activo ? 'activo' : 'inactivo',
+          },
+        };
+      });
 
       setRelaciones(relacionesTransformadas);
     } catch (err) {
@@ -80,19 +93,24 @@ export const MisRelaciones: React.FC = () => {
       setError('');
 
       // Obtener todos los comercios disponibles (no vinculados aún)
-      const comerciosVinculados = relaciones.map(r => r.comercio_id);
-
       const { data, error: dbError } = await supabase
         .from('comercios')
-        .select('id, nombre, categoria, estado')
-        .eq('estado', 'activo')
-        .not('id', 'in', `(${comerciosVinculados.join(',')})`);
+        .select('perfil_id, nombre_establecimiento, activo')
+        .eq('activo', true);
 
       if (dbError) throw dbError;
 
-      setComerciosDisponibles(data || []);
+      const vinculados = new Set(relaciones.map(relacion => relacion.comercio_id));
+      const disponibles = (data || [])
+        .filter(comercio => comercio.perfil_id && !vinculados.has(comercio.perfil_id))
+        .map(comercio => ({
+          id: comercio.perfil_id,
+          nombre: comercio.nombre_establecimiento,
+          estado: 'activo',
+        }));
+      setComerciosDisponibles(disponibles);
 
-      if (!data || data.length === 0) {
+      if (disponibles.length === 0) {
         setError('No hay comercios disponibles para vincular');
       }
     } catch (err) {
@@ -112,30 +130,16 @@ export const MisRelaciones: React.FC = () => {
 
       // Crear vinculación
       const { error: vincularError } = await supabase
-        .from('repartidor_comercio')
+        .from('relaciones_repartidor_comercio')
         .insert([
           {
             repartidor_id: usuario.id,
             comercio_id: comercioSeleccionado,
-            fecha_vinculacion: new Date().toISOString(),
+            estado: 'activa',
           },
         ]);
 
       if (vincularError) throw vincularError;
-
-      // Registrar en auditoría
-      await supabase
-        .from('auditoria')
-        .insert([
-          {
-            usuario_id: usuario.id,
-            tipo_evento: 'repartidor_vinculado_comercio',
-            detalles: {
-              comercio_id: comercioSeleccionado,
-            },
-            timestamp: new Date().toISOString(),
-          },
-        ]);
 
       await cargarRelaciones();
       setComercioSeleccionado(null);
@@ -156,7 +160,7 @@ export const MisRelaciones: React.FC = () => {
       setBuscando(true);
 
       const { error: desvincularError } = await supabase
-        .from('repartidor_comercio')
+        .from('relaciones_repartidor_comercio')
         .delete()
         .eq('repartidor_id', usuario.id)
         .eq('comercio_id', comercioId);
@@ -194,7 +198,7 @@ export const MisRelaciones: React.FC = () => {
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-            <p className="text-red-700 font-semibold">❌ {error}</p>
+            <p role="alert" className="text-red-700 font-semibold">❌ {error}</p>
           </div>
         )}
 
@@ -225,8 +229,7 @@ export const MisRelaciones: React.FC = () => {
                     </h2>
 
                     <div className="space-y-1 text-gray-700 mb-4">
-                      <p><strong>Categoría:</strong> {relacion.comercios.categoria}</p>
-                      <p><strong>Vinculado:</strong> {new Date(relacion.fecha_vinculacion).toLocaleDateString()}</p>
+                      <p><strong>Vinculado:</strong> {new Date(relacion.fecha_inicio).toLocaleDateString()}</p>
                       <p><strong>Estado:</strong> {relacion.comercios.estado}</p>
                     </div>
 
@@ -267,7 +270,8 @@ export const MisRelaciones: React.FC = () => {
             {comerciosDisponibles.length > 0 ? (
               <div className="space-y-3 max-h-64 overflow-y-auto">
                 {comerciosDisponibles.map(comercio => (
-                  <div
+                  <button
+                    type="button"
                     key={comercio.id}
                     className="border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition cursor-pointer"
                     onClick={() => {
@@ -276,8 +280,8 @@ export const MisRelaciones: React.FC = () => {
                     }}
                   >
                     <h3 className="font-bold text-gray-800">{comercio.nombre}</h3>
-                    <p className="text-sm text-gray-600">{comercio.categoria}</p>
-                  </div>
+                    <p className="text-sm text-gray-600">{comercio.estado}</p>
+                  </button>
                 ))}
               </div>
             ) : (

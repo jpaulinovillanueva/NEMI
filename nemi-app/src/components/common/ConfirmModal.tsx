@@ -13,6 +13,7 @@ interface ConfirmModalProps {
   onCancelar: () => void;
   cargando?: boolean;
   tipo?: 'info' | 'advertencia' | 'error' | 'exito' | 'peligroso';
+  children?: React.ReactNode;
 }
 
 export const ConfirmModal: React.FC<ConfirmModalProps> = ({
@@ -28,6 +29,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancelar,
   cargando = false,
   tipo = 'info',
+  children,
 }) => {
   // Usar alias si es proporcionado
   const abierto = mostrar !== undefined ? mostrar : isOpen;
@@ -70,6 +72,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         
         <div className="p-6">
           <p className="text-gray-700 mb-6">{mensaje}</p>
+          {children}
           
           <div className="flex gap-3">
             <button
