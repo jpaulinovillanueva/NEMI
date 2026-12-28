@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+**/.temp/
+**/.env
+**/*.env
+**/docker.env
