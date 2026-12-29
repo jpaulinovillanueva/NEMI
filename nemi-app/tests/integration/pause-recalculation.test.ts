@@ -126,6 +126,8 @@ afterAll(async () => {
 
 describe('Recálculo de pausa al revertir una cancelación', () => {
   it('P01-P03/P13 cinco cancelaciones pausan; revertir la segunda baja a cuatro, levanta la pausa y conserva el histórico', async () => {
+    const profile = await profileOf('pasajero_a');
+    await queryAsServiceRole('DELETE FROM public.cancelaciones WHERE usuario_id = $1', [profile.id]);
     const ids = await seed('pasajero_a', [4, 3, 2, 1, 0]);
     expect(await summaryOf('pasajero_a')).toMatchObject({ contador_vigente: 5, pausa_activa: true });
     const [original] = (await pauseRows('pasajero_a'));
@@ -267,12 +269,33 @@ describe('Recálculo de pausa al revertir una cancelación', () => {
 
   it('C11 rechaza una clave perteneciente a otro usuario sin revelar su solicitud', async () => {
     const key = `cross-user-key-${randomUUID()}`;
-    const owned = await requestTrip(`Origen pasajero B ${randomUUID()}`, key, 'pasajero_b');
-    expect(owned.error).toBeNull();
+    const tepoztlan = await profileOf('pasajero_b');
+    const passenger = await queryAsServiceRole(
+      'SELECT id FROM public.pasajeros WHERE perfil_id = $1',
+      [tepoztlan.id],
+    );
+    const zones = await queryAsServiceRole(
+      'SELECT id FROM public.zonas WHERE region_id = $1 AND activa AND es_sintetica ORDER BY nombre',
+      [tepoztlan.region_id],
+    );
+    expect(zones.rows.length).toBeGreaterThanOrEqual(2);
+    const owned = await queryAsServiceRole(
+      `INSERT INTO public.solicitudes_viaje (
+         pasajero_id, origen_lat, origen_lng, origen_referencia, destino_lat, destino_lng,
+         destino_referencia, distancia_estimada, tarifa_estimada, estado, region_id,
+         zona_origen_id, zona_destino_id, plazas_ocupadas, bebes_sin_plaza, idempotency_key
+       ) VALUES ($1, 18.977, -99.097, 'Fixture C11 Tepoztlán origen',
+         18.978, -99.098, 'Fixture C11 Tepoztlán destino', 1, NULL, 'pendiente',
+         $2, $3, $4, 1, 0, $5)
+       RETURNING id`,
+      [passenger.rows[0].id, tepoztlan.region_id, zones.rows[0].id, zones.rows[1].id, key],
+    );
+    const ownedId = owned.rows[0].id as string;
 
     const foreign = await requestTrip(`Origen pasajero A ${randomUUID()}`, key, 'pasajero_a');
     expect(foreign.error?.code).toBe('P0003');
-    expect(foreign.error?.message).not.toContain(owned.data?.id);
+    expect(foreign.error?.message).toContain('IDEMPOTENCY_KEY_CONFLICT');
+    expect(foreign.error?.message).not.toContain(ownedId);
   });
 
   it('C12 identifica inequívocamente una pausa activa con el contrato de dominio', async () => {
