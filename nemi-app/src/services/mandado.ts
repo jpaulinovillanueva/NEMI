@@ -48,6 +48,23 @@ export interface TransicionarMandadoInput {
   cambioEntregado?: number;
 }
 
+export interface ReferenciaClienteMandado {
+  nombre: string;
+  es_nuevo: boolean;
+  servicios_completados: number;
+  cancelaciones_cliente: number;
+  ultimo_servicio: string | null;
+  promedio_estrellas: number | null;
+  paga_completo: number;
+  pago_tarde: number;
+  no_pago: number;
+}
+
+export interface CalificacionMandado {
+  puntuacion: number;
+  etiqueta_pago: 'paga_completo' | 'pago_tarde' | 'no_pago' | null;
+}
+
 function firstRow<T>(data: T | T[] | null): T | null {
   return Array.isArray(data) ? data[0] ?? null : data;
 }
@@ -193,5 +210,42 @@ export const mandadoService = {
     const mandate = firstRow(data);
     if (!mandate) throw new Error('No se recibió la confirmación de transferencia.');
     return mandate as Mandado;
+  },
+
+  async obtenerReferenciaCliente(id: string): Promise<ReferenciaClienteMandado> {
+    const { data, error } = await supabase.rpc('obtener_referencia_cliente_para_mandado', {
+      p_mandado_id: id,
+    });
+    if (error) throw error;
+    const reference = firstRow(data);
+    if (!reference) throw new Error('No se recibió la referencia del cliente.');
+    return reference as ReferenciaClienteMandado;
+  },
+
+  async obtenerMiCalificacion(
+    id: string,
+    perfilId: string,
+  ): Promise<CalificacionMandado | null> {
+    const { data, error } = await supabase
+      .from('calificaciones')
+      .select('puntuacion, etiqueta_pago')
+      .eq('mandado_id', id)
+      .eq('origen_id', perfilId)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as CalificacionMandado | null) ?? null;
+  },
+
+  async calificar(
+    id: string,
+    puntuacion: number,
+    etiquetaPago: CalificacionMandado['etiqueta_pago'],
+  ): Promise<void> {
+    const { error } = await supabase.rpc('calificar_mandado', {
+      p_mandado_id: id,
+      p_puntuacion: puntuacion,
+      p_etiqueta_pago: etiquetaPago,
+    });
+    if (error) throw error;
   },
 };

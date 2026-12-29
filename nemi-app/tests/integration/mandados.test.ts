@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { closePool, getTestProfile, queryAsServiceRole } from '../helpers/pg-direct';
-import { getTestClient, TEST_USERS } from '../helpers/rls-auth';
+import { getAnonTestClient, getTestClient, TEST_USERS } from '../helpers/rls-auth';
 
 type UserKey = keyof typeof TEST_USERS;
 type TestClient = Awaited<ReturnType<typeof getTestClient>>;
@@ -193,6 +193,178 @@ afterAll(async () => {
 });
 
 describe('Flujo local de mandados', () => {
+  it('limita la referencia al chofer elegible y registra calificaciones de clientes con etiquetas verificables', async () => {
+    const passenger = await getTestClient('pasajero_a');
+    const otherPassenger = await getTestClient('pasajero_b');
+    const driver = await getTestClient('chofer_b');
+    const commerce = await getTestClient('comercio_a');
+    const anonymous = getAnonTestClient();
+    const mandate = await crearMandado(passenger, { descripcion: 'Encargo para referencia' });
+    const newClientProfile = await getTestProfile('pasajero_b');
+    const referenceMandateId = randomUUID();
+    await queryAsServiceRole(
+      `INSERT INTO public.mandados (
+         id, region_id, cliente_id, tipo_mandado, descripcion,
+         zona_origen_id, origen_lat, origen_lng, origen_referencia,
+         zona_destino_id, destino_lat, destino_lng, destino_referencia,
+         pago_mercancia_metodo, pago_mercancia_estado, compra_estado, idempotency_key
+       ) VALUES (
+         $1, $2, $3, 'solo_llevar', 'Encargo para cliente nuevo',
+         $4, $5, $6, 'Punto de recolección de prueba',
+         $7, $8, $9, 'Punto de entrega de prueba',
+         'no_aplica', 'no_aplica', 'no_aplica', $10
+       )`,
+      [
+        referenceMandateId,
+        regionId,
+        newClientProfile.id,
+        zones[0],
+        center.lat,
+        center.lng,
+        zones[1],
+        center.lat + 0.01,
+        center.lng + 0.01,
+        `referencia-${randomUUID()}`,
+      ],
+    );
+    createdMandadoIds.push(referenceMandateId);
+
+    const referenceResult = await driver.rpc('obtener_referencia_cliente_para_mandado', {
+      p_mandado_id: referenceMandateId,
+    });
+    expect(referenceResult.error).toBeNull();
+    const initialReference = row(referenceResult.data);
+    expect(initialReference).toMatchObject({
+      nombre: expect.any(String),
+      es_nuevo: true,
+      servicios_completados: 0,
+      promedio_estrellas: null,
+      paga_completo: 0,
+      pago_tarde: 0,
+      no_pago: 0,
+    });
+    expect(Object.keys(initialReference ?? {}).sort()).toEqual([
+      'cancelaciones_cliente',
+      'es_nuevo',
+      'no_pago',
+      'nombre',
+      'paga_completo',
+      'pago_tarde',
+      'promedio_estrellas',
+      'servicios_completados',
+      'ultimo_servicio',
+    ]);
+
+    for (const unauthorized of [passenger, otherPassenger, commerce, anonymous]) {
+      const denied = await unauthorized.rpc('obtener_referencia_cliente_para_mandado', {
+        p_mandado_id: referenceMandateId,
+      });
+      expect(denied.error).not.toBeNull();
+      expect(denied.data).toBeNull();
+    }
+
+    await queryAsServiceRole(
+      "UPDATE public.turnos_chofer SET estado = 'finalizado', fin = now() WHERE id = $1",
+      [turnId],
+    );
+    const driverWithoutMandadoTurn = await driver.rpc('obtener_referencia_cliente_para_mandado', {
+      p_mandado_id: referenceMandateId,
+    });
+    expect(driverWithoutMandadoTurn.error).not.toBeNull();
+    await queryAsServiceRole(
+      "UPDATE public.turnos_chofer SET estado = 'activo', fin = NULL WHERE id = $1",
+      [turnId],
+    );
+
+    const prematureRating = await driver.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 4,
+      p_etiqueta_pago: 'no_pago',
+    });
+    expect(prematureRating.error).not.toBeNull();
+
+    await proponerYConfirmar(passenger, driver, mandate.id);
+    expect((await transicionar(driver, mandate.id, 'recogido')).error).toBeNull();
+    expect((await transicionar(driver, mandate.id, 'en_camino')).error).toBeNull();
+    expect((await transicionar(driver, mandate.id, 'entregado', {
+      p_pago_mandado_estado: 'no_pagado',
+      p_motivo: 'El cliente no tenía efectivo',
+    })).error).toBeNull();
+
+    const wrongPaymentTag = await driver.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 2,
+      p_etiqueta_pago: 'paga_completo',
+    });
+    expect(wrongPaymentTag.error?.code).toBe('22023');
+
+    const driverRating = await driver.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 2,
+      p_etiqueta_pago: 'no_pago',
+    });
+    expect(driverRating.error).toBeNull();
+    const duplicateDriverRating = await driver.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 5,
+      p_etiqueta_pago: 'no_pago',
+    });
+    expect(duplicateDriverRating.error).not.toBeNull();
+
+    const customerRating = await passenger.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 5,
+      p_etiqueta_pago: null,
+    });
+    expect(customerRating.error).toBeNull();
+    const unrelatedRating = await otherPassenger.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 5,
+      p_etiqueta_pago: null,
+    });
+    expect(unrelatedRating.error).not.toBeNull();
+    const merchantRating = await commerce.rpc('calificar_mandado', {
+      p_mandado_id: mandate.id,
+      p_puntuacion: 5,
+      p_etiqueta_pago: null,
+    });
+    expect(merchantRating.error).not.toBeNull();
+
+    const paidMandate = await crearMandado(passenger, { descripcion: 'Encargo pagado para referencia' });
+    await proponerYConfirmar(passenger, driver, paidMandate.id);
+    expect((await transicionar(driver, paidMandate.id, 'recogido')).error).toBeNull();
+    expect((await transicionar(driver, paidMandate.id, 'en_camino')).error).toBeNull();
+    expect((await transicionar(driver, paidMandate.id, 'entregado', {
+      p_pago_mandado_estado: 'pagado',
+    })).error).toBeNull();
+    createdMovementIds.push(paidMandate.id);
+
+    const wrongPaidTag = await driver.rpc('calificar_mandado', {
+      p_mandado_id: paidMandate.id,
+      p_puntuacion: 4,
+      p_etiqueta_pago: 'no_pago',
+    });
+    expect(wrongPaidTag.error?.code).toBe('22023');
+    const paidDriverRating = await driver.rpc('calificar_mandado', {
+      p_mandado_id: paidMandate.id,
+      p_puntuacion: 4,
+      p_etiqueta_pago: 'pago_tarde',
+    });
+    expect(paidDriverRating.error).toBeNull();
+
+    const updatedReference = await driver.rpc('obtener_referencia_cliente_para_mandado', {
+      p_mandado_id: mandate.id,
+    });
+    expect(updatedReference.error).toBeNull();
+    const finalReference = row(updatedReference.data);
+    expect(finalReference).toMatchObject({
+      es_nuevo: false,
+      no_pago: 1,
+      pago_tarde: 1,
+    });
+    expect(finalReference?.servicios_completados).toBeGreaterThanOrEqual(1);
+  });
+
   it('valida configuración, reintentos idempotentes y datos mínimos expuestos en solicitudes abiertas', async () => {
     const passenger = await getTestClient('pasajero_a');
     const driver = await getTestClient('chofer_b');

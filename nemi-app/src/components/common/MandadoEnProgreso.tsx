@@ -4,7 +4,11 @@ import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { viajeService } from '../../services/viaje';
-import { mandadoService } from '../../services/mandado';
+import {
+  mandadoService,
+  type CalificacionMandado,
+  type ReferenciaClienteMandado,
+} from '../../services/mandado';
 import { comisionService, type ResumenComision } from '../../services/comision';
 import type {
   ComercioMandado,
@@ -68,9 +72,14 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   const [config, setConfig] = useState<ConfiguracionMandados | null>(null);
   const [comercios, setComercios] = useState<ComercioMandado[]>([]);
   const [mandadosDisponibles, setMandadosDisponibles] = useState<MandadoDisponible[]>([]);
+  const [referenciasCliente, setReferenciasCliente] = useState<Record<string, ReferenciaClienteMandado>>({});
+  const [referenciasCargando, setReferenciasCargando] = useState<Record<string, boolean>>({});
   const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [observacionesPrecio, setObservacionesPrecio] = useState<Record<string, number>>({});
   const [mandado, setMandado] = useState<Mandado | null>(null);
+  const [miCalificacion, setMiCalificacion] = useState<CalificacionMandado | null>(null);
+  const [puntuacionMandado, setPuntuacionMandado] = useState(0);
+  const [etiquetaPago, setEtiquetaPago] = useState<'paga_completo' | 'pago_tarde' | null>(null);
   const [contacto, setContacto] = useState<ContactoMandado | null>(null);
   const [choferId, setChoferId] = useState<string | null>(null);
   const [centroRegional, setCentroRegional] = useState<{ lat: number; lng: number } | null>(null);
@@ -204,6 +213,11 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
     try {
       const current = await mandadoService.obtener(id);
       setMandado(current);
+      setMiCalificacion(
+        current.estado === 'entregado' && usuario?.id
+          ? await mandadoService.obtenerMiCalificacion(current.id, usuario.id)
+          : null,
+      );
       if (current.chofer_id && !contacto
         && current.estado !== 'solicitado' && current.estado !== 'precio_propuesto') {
         try {
@@ -356,6 +370,39 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
       });
       setMandadosDisponibles(current => current.filter(item => item.id !== request.id));
       setMensaje('Propuesta enviada al cliente. El mandado solo queda asignado cuando confirme.');
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const cargarReferenciaCliente = async (mandadoId: string) => {
+    setReferenciasCargando(current => ({ ...current, [mandadoId]: true }));
+    setError(null);
+    try {
+      const reference = await mandadoService.obtenerReferenciaCliente(mandadoId);
+      setReferenciasCliente(current => ({ ...current, [mandadoId]: reference }));
+    } catch (caught) {
+      console.error('Error consultando referencia autorizada del cliente:', caught);
+      setError(getErrorMessage(caught));
+    } finally {
+      setReferenciasCargando(current => ({ ...current, [mandadoId]: false }));
+    }
+  };
+
+  const registrarCalificacion = async () => {
+    if (!mandado || !usuario || mandado.estado !== 'entregado' || procesando) return;
+    setProcesando(true);
+    setError(null);
+    setMensaje(null);
+    const tag = perfil?.tipo_usuario === 'chofer'
+      ? mandado.pago_mandado_estado === 'no_pagado' ? 'no_pago' : etiquetaPago
+      : null;
+    try {
+      await mandadoService.calificar(mandado.id, puntuacionMandado, tag);
+      setMiCalificacion({ puntuacion: puntuacionMandado, etiqueta_pago: tag });
+      setMensaje('Calificación registrada.');
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -582,6 +629,42 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
                 </p>
                 {request.comercio_nombre && <p className="text-sm text-gray-600">Comercio: {request.comercio_nombre}</p>}
               </div>
+              {referenciasCliente[request.id] ? (
+                <div className="rounded border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-950">
+                  <p><strong>Cliente:</strong> {referenciasCliente[request.id].nombre}</p>
+                  {referenciasCliente[request.id].es_nuevo && <p className="font-semibold">Nuevo, sin historial todavía.</p>}
+                  <p>
+                    Servicios completados: {referenciasCliente[request.id].servicios_completados}
+                    {' · '}Cancelaciones: {referenciasCliente[request.id].cancelaciones_cliente}
+                  </p>
+                  <p>
+                    Promedio:{' '}
+                    {referenciasCliente[request.id].promedio_estrellas === null
+                      ? 'sin calificaciones'
+                      : `${Number(referenciasCliente[request.id].promedio_estrellas).toFixed(2)} de 5`}
+                  </p>
+                  {referenciasCliente[request.id].ultimo_servicio && (
+                    <p>
+                      Último servicio:{' '}
+                      {new Date(referenciasCliente[request.id].ultimo_servicio!).toLocaleDateString('es-MX')}
+                    </p>
+                  )}
+                  <p>
+                    Etiquetas verificadas: paga completo {referenciasCliente[request.id].paga_completo},
+                    {' '}pago tarde {referenciasCliente[request.id].pago_tarde},
+                    {' '}no pagó {referenciasCliente[request.id].no_pago}.
+                  </p>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void cargarReferenciaCliente(request.id)}
+                  disabled={Boolean(referenciasCargando[request.id])}
+                  className="w-full rounded border border-indigo-800 p-3 font-semibold text-indigo-900 disabled:opacity-50"
+                >
+                  {referenciasCargando[request.id] ? 'Consultando referencia…' : 'Ver referencia del cliente'}
+                </button>
+              )}
               {request.monto_mercancia_estimado !== null && (
                 <p className="rounded bg-amber-50 p-2 text-sm text-amber-950">
                   Mercancía estimada: {formatoPrecio(request.monto_mercancia_estimado)}
@@ -708,6 +791,71 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
             </p>
           )}
         </section>
+
+        {mandado.estado === 'entregado' && (clientOwns || driverOwns) && (
+          <section className="space-y-3 rounded-lg bg-white p-4 shadow">
+            {miCalificacion ? (
+              <p role="status" className="font-semibold text-green-900">
+                Ya calificaste este mandado: {miCalificacion.puntuacion} de 5
+                {miCalificacion.etiqueta_pago ? ` · ${miCalificacion.etiqueta_pago.replaceAll('_', ' ')}` : ''}.
+              </p>
+            ) : (
+              <>
+                <h2 className="font-semibold">
+                  {driverOwns ? 'Califica al cliente' : 'Califica al chofer'}
+                </h2>
+                <label className="block text-sm font-medium text-gray-700">
+                  Estrellas
+                  <select
+                    value={puntuacionMandado}
+                    onChange={event => setPuntuacionMandado(Number(event.target.value))}
+                    className="mt-1 w-full rounded border border-gray-300 p-3"
+                  >
+                    <option value={0} disabled>Elige una calificación</option>
+                    {[5, 4, 3, 2, 1].map(stars => <option key={stars} value={stars}>{stars} de 5</option>)}
+                  </select>
+                </label>
+                {driverOwns && (
+                  mandado.pago_mandado_estado === 'no_pagado' ? (
+                    <p className="rounded bg-amber-50 p-3 text-sm text-amber-950">
+                      El servicio quedó sin pago; la etiqueta obligatoria es “no pagó”.
+                    </p>
+                  ) : (
+                    <label className="block text-sm font-medium text-gray-700">
+                      Referencia de pago
+                      <select
+                        value={etiquetaPago ?? ''}
+                        onChange={event => {
+                          const selected = event.target.value;
+                          if (selected === 'paga_completo' || selected === 'pago_tarde') {
+                            setEtiquetaPago(selected);
+                          }
+                        }}
+                        className="mt-1 w-full rounded border border-gray-300 p-3"
+                      >
+                        <option value="" disabled>Elige una etiqueta</option>
+                        <option value="paga_completo">Pagó completo</option>
+                        <option value="pago_tarde">Pagó tarde</option>
+                      </select>
+                    </label>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={() => void registrarCalificacion()}
+                  disabled={
+                    procesando
+                    || puntuacionMandado < 1
+                    || (driverOwns && mandado.pago_mandado_estado === 'pagado' && !etiquetaPago)
+                  }
+                  className="w-full rounded bg-green-900 p-3 font-semibold text-white disabled:opacity-50"
+                >
+                  Enviar calificación
+                </button>
+              </>
+            )}
+          </section>
+        )}
 
         {clientOwns && mandado.estado === 'precio_propuesto' && (
           <section className="space-y-3 rounded-lg bg-white p-4 shadow">
