@@ -48,6 +48,7 @@ const browserSessions = new WeakMap<Page, boolean>();
 const relatedBrowserPages = new WeakMap<Page, Page[]>();
 const offlineNetworkExpected = new WeakSet<Page>();
 const pausedRequestExpected = new WeakSet<Page>();
+const pausedRequestConsoleErrors = new WeakMap<Page, string[]>();
 const emptyMapTile = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=',
   'base64',
@@ -58,6 +59,17 @@ async function blockMapTiles(page: Page) {
     route.fulfill({ status: 200, contentType: 'image/png', body: emptyMapTile });
   await page.route('https://tile.openstreetmap.org/**', fulfillTile);
   await page.route('https://*.tile.openstreetmap.org/**', fulfillTile);
+}
+
+function flushPausedRequestConsoleErrors(page: Page) {
+  const pending = pausedRequestConsoleErrors.get(page) ?? [];
+  const expectedResponses = browserAudit.get(page)?.expectedBlockedRequests ?? 0;
+  if (pending.length !== expectedResponses) {
+    for (const message of pending) {
+      browserErrors.get(page)?.push(Promise.resolve(message));
+    }
+  }
+  pausedRequestConsoleErrors.delete(page);
 }
 
 async function trackBrowserErrors(page: Page, actor = 'unknown') {
@@ -80,6 +92,7 @@ async function trackBrowserErrors(page: Page, actor = 'unknown') {
   browserSessions.set(page, false);
   browserErrors.set(page, errors);
   browserAudit.set(page, audit);
+  pausedRequestConsoleErrors.set(page, []);
   page.on('console', message => {
     if (message.text().startsWith('NEMI_TEST_FETCH_ATTEMPT ')) {
       audit.fetchRequestDetails.push(message.text());
@@ -92,9 +105,12 @@ async function trackBrowserErrors(page: Page, actor = 'unknown') {
     if (message.type() === 'error') {
       if (
         pausedRequestExpected.has(page)
-        && message.text() === 'Failed to load resource: the server responded with a status of 400 (Bad Request)'
+        && /Failed to load resource/i.test(message.text())
+        && /\b400\b/.test(message.text())
       ) {
-        audit.expectedBlockedRequests += 1;
+        pausedRequestConsoleErrors.get(page)?.push(
+          `${Date.now()} ${page.url()} ${message.text().slice(0, 500)}`,
+        );
         return;
       }
       audit.consoleErrors += 1;
@@ -133,6 +149,18 @@ async function trackBrowserErrors(page: Page, actor = 'unknown') {
   page.on('response', response => {
     const status = response.status();
     const resourceType = response.request().resourceType();
+    if (pausedRequestExpected.has(page) && status === 400) {
+      const responseUrl = new URL(response.url());
+      const isExpectedPausedRequest = response.request().method() === 'POST'
+        && responseUrl.pathname === '/rest/v1/rpc/crear_solicitud_viaje';
+      if (isExpectedPausedRequest) {
+        audit.expectedBlockedRequests += 1;
+      } else {
+        audit.requestFailures += 1;
+        errors.push(Promise.resolve(`Unexpected HTTP 400 ${response.url()}`));
+      }
+      return;
+    }
     if (status >= 500) {
       audit.serverErrors += 1;
       errors.push(Promise.resolve(`HTTP ${status} ${response.url()}`));
@@ -967,6 +995,7 @@ test.describe('E2E con Supabase Auth local real', () => {
         await page.getByRole('button', { name: 'Solicitar viaje', exact: true }).click();
         await expect(page.getByRole('alert')).toContainText(/pausa|cancelaciones/i);
       } finally {
+        flushPausedRequestConsoleErrors(page);
         pausedRequestExpected.delete(page);
       }
       expect(browserAudit.get(page)?.expectedBlockedRequests).toBe(1);
@@ -994,8 +1023,12 @@ test.describe('E2E con Supabase Auth local real', () => {
       await review.getByRole('button', { name: 'Revertir atribución' }).click();
       await expect(supportPage.getByRole('heading', { name: '¿Revertir esta cancelación?' })).toBeVisible();
       await supportPage.getByRole('button', { name: 'Confirmar', exact: true }).click();
-      await expect(supportPage.getByRole('status')).toContainText('Contador vigente: 4');
-      await expect(supportPage.getByRole('status')).toContainText('La pausa por cancelaciones fue retirada');
+      await expect(
+        supportPage.getByRole('status').filter({ hasText: 'Contador vigente: 4' }),
+      ).toContainText('Contador vigente: 4');
+      await expect(
+        supportPage.getByRole('status').filter({ hasText: 'La pausa por cancelaciones fue retirada' }),
+      ).toContainText('La pausa por cancelaciones fue retirada');
       await expect(supportPage.getByText(reversalReason)).toBeVisible();
       const reversedCancellation = supportPage.locator('li').filter({ hasText: supportMarker });
       await expect(reversedCancellation).toContainText('Revertida');
