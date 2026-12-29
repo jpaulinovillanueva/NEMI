@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -16,6 +16,7 @@ const { hooksMock, supabaseMock, queryData, mandadoServiceMock } = vi.hoisted(()
   queryData: {
     single: {} as Record<string, unknown>,
     lists: {} as Record<string, unknown[]>,
+    ranged: {} as Record<string, unknown[]>,
   },
   mandadoServiceMock: {
     listarTransferenciasComercio: vi.fn(),
@@ -100,6 +101,7 @@ beforeEach(() => {
   hooksMock.useAuth.mockReturnValue({ usuario: { id: profile.id } });
   queryData.single = {};
   queryData.lists = {};
+  queryData.ranged = {};
   queryData.single.choferes = { id: 'driver-role-1' };
   queryData.single.comercios = { id: 'commerce-role-1' };
   queryData.single.repartidores = { id: 'courier-role-1' };
@@ -121,18 +123,26 @@ beforeEach(() => {
     error: null,
   });
   supabaseMock.from.mockImplementation((table: string) => {
+    let hasDateRange = false;
     const builder = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
       in: vi.fn().mockReturnThis(),
       or: vi.fn().mockReturnThis(),
       order: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockImplementation(() => {
+        hasDateRange = true;
+        return builder;
+      }),
       limit: vi.fn().mockImplementation(async () => ({
         data: queryData.lists[table] ?? [],
         error: null,
       })),
       then: (resolve: (result: { data: unknown[]; error: null }) => unknown, reject: (error: unknown) => unknown) =>
-        Promise.resolve({ data: queryData.lists[table] ?? [], error: null }).then(resolve, reject),
+        Promise.resolve({
+          data: (hasDateRange ? queryData.ranged : queryData.lists)[table] ?? [],
+          error: null,
+        }).then(resolve, reject),
       maybeSingle: vi.fn().mockImplementation(async () => ({
         data: queryData.single[table] ?? null,
         error: null,
@@ -150,13 +160,15 @@ beforeEach(() => {
 });
 
 describe('dashboards por rol', () => {
-  it('muestra historial vacío y permite iniciar solicitud como pasajero', async () => {
+  it('muestra pedir viaje y pedir mandado como acciones principales del pasajero', async () => {
     const user = userEvent.setup();
     renderDashboard(<PasajeroDashboard />);
 
     expect(await screen.findByRole('heading', { name: 'Sin viajes' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '+ Solicitar viaje' }));
+    await user.click(screen.getByRole('button', { name: 'Pedir viaje' }));
     expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/solicitar-viaje');
+    await user.click(screen.getByRole('button', { name: 'Pedir mandado' }));
+    expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/mandados');
     expect(supabaseMock.from).toHaveBeenCalledWith('viajes');
   });
 
@@ -172,13 +184,43 @@ describe('dashboards por rol', () => {
     expect(screen.getByTestId('path')).toHaveTextContent('/pasajero/viaje/ride-active/cancelar');
   });
 
-  it('presenta el turno inactivo del chofer y permite iniciarlo', async () => {
+  it('muestra el estado No disponible del chofer y abre el flujo existente para ponerse en línea', async () => {
     const user = userEvent.setup();
     renderDashboard(<ChoferDashboard />);
 
-    expect(await screen.findByText(/Sin turno activo/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Iniciar turno' }));
+    const availability = await screen.findByRole('region', { name: 'Disponibilidad y resumen del chofer' });
+    expect(within(availability).getByRole('status')).toHaveTextContent('No disponible');
+    expect(screen.getByText('Modo del turno').parentElement).toHaveTextContent('Se elige al iniciar el turno');
+    await user.click(screen.getByRole('button', { name: 'Cambiar a en línea' }));
     expect(screen.getByTestId('path')).toHaveTextContent('/chofer/turno');
+  });
+
+  it('muestra modo, vehículo y ganancias del día en el resumen del chofer', async () => {
+    queryData.single.turnos_chofer = {
+      id: 'shift-1',
+      vehiculo_id: 'vehicle-1',
+      estado: 'activo',
+      inicio: '2026-01-01T08:00:00Z',
+      acepta_pasajeros: true,
+      acepta_mandados: true,
+    };
+    queryData.single.vehiculos = {
+      tipo: 'mototaxi',
+      numero_economico: '12',
+      color: 'Rojo',
+      placa: null,
+    };
+    queryData.ranged.viajes = [{ tarifa_chofer: 80 }];
+    queryData.ranged.mandados = [{ precio_mandado: 20 }];
+    renderDashboard(<ChoferDashboard />);
+
+    const availability = await screen.findByRole('region', { name: 'Disponibilidad y resumen del chofer' });
+    expect(within(availability).getByRole('status')).toHaveTextContent('En línea');
+    expect(screen.getByText('Pasajeros y Mandados')).toBeInTheDocument();
+    expect(screen.getByText('mototaxi · N.º 12 · Rojo · Sin placa')).toBeInTheDocument();
+    expect(screen.getByText('Ganancia de hoy').parentElement).toHaveTextContent(
+      new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(100),
+    );
   });
 
   it('lista solicitudes de chofer y dirige a la pantalla de ofertas por plaza', async () => {
@@ -219,13 +261,31 @@ describe('dashboards por rol', () => {
     expect(screen.getByTestId('path')).toHaveTextContent('/comercio/pedido/order-active');
   });
 
-  it('presenta repartidor sin turno y accesos al iniciar y consultar comercios', async () => {
+  it('presenta repartidor no disponible y abre el flujo existente para ponerse disponible', async () => {
     const user = userEvent.setup();
     renderDashboard(<RepartidorDashboard />);
 
+    const availability = await screen.findByRole('region', { name: 'Disponibilidad y entregas de hoy' });
+    expect(within(availability).getByRole('status')).toHaveTextContent('No disponible');
     expect(await screen.findByRole('heading', { name: 'Sin asignaciones' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Iniciar turno' }));
-    expect(screen.getByTestId('path')).toHaveTextContent('/repartidor/turno/iniciar');
+    await user.click(screen.getByRole('button', { name: 'Cambiar a disponible' }));
+    expect(screen.getByTestId('path')).toHaveTextContent('/repartidor/turno');
+  });
+
+  it('muestra al repartidor disponible y el conteo de entregas de hoy', async () => {
+    queryData.single.turnos_reparto = {
+      id: 'delivery-shift-1',
+      estado: 'activo',
+      inicio: '2026-01-01T08:00:00Z',
+    };
+    queryData.ranged.pedidos = [{ id: 'delivered-1' }, { id: 'delivered-2' }];
+    queryData.lists.pedidos = [activeOrder];
+    renderDashboard(<RepartidorDashboard />);
+
+    const availability = await screen.findByRole('region', { name: 'Disponibilidad y entregas de hoy' });
+    expect(availability).toHaveTextContent('Disponible');
+    expect(availability).toHaveTextContent('Entregas de hoy');
+    expect(availability).toHaveTextContent('2');
   });
 
   it('muestra asignaciones de reparto y navega a comercios relacionados', async () => {

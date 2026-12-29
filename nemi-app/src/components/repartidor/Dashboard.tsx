@@ -14,6 +14,7 @@ export const RepartidorDashboard: React.FC = () => {
   const perfil = useAuthStore(state => state.perfil);
   const [turnoActivo, setTurnoActivo] = useState<TurnoReparto | null>(null);
   const [asignaciones, setAsignaciones] = useState<Pedido[]>([]);
+  const [entregasHoy, setEntregasHoy] = useState(0);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,6 +34,17 @@ export const RepartidorDashboard: React.FC = () => {
       if (roleError) throw roleError;
       if (!repartidor) throw new Error('No hay un perfil de repartidor vinculado a esta cuenta.');
 
+      const inicioHoy = new Date();
+      inicioHoy.setHours(0, 0, 0, 0);
+      const { data: entregas, error: deliveriesError } = await supabase
+        .from('pedidos')
+        .select('id')
+        .eq('repartidor_id', repartidor.id)
+        .eq('estado', 'entregado')
+        .gte('actualizado_en', inicioHoy.toISOString());
+      if (deliveriesError) throw deliveriesError;
+      setEntregasHoy(entregas?.length ?? 0);
+
       const { data: turno, error: turnoError } = await supabase
         .from('turnos_reparto')
         .select('*')
@@ -45,6 +57,8 @@ export const RepartidorDashboard: React.FC = () => {
 
       if (turno) {
         setAsignaciones(await repartidorService.obtenerPedidosAsignados(repartidor.id));
+      } else {
+        setAsignaciones([]);
       }
     } catch (err) {
       console.error('Error cargando datos:', err);
@@ -64,32 +78,34 @@ export const RepartidorDashboard: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <NavBar titulo={turnoActivo ? '✅ Turno activo' : '⏸️ Sin turno'} mostrarRetorno={false} />
+      <NavBar titulo={turnoActivo ? 'Disponible' : 'No disponible'} mostrarRetorno={false} />
 
       <div className="max-w-2xl mx-auto p-6 space-y-6">
-        {/* Estado del turno */}
-        {turnoActivo ? (
-          <div className="bg-green-100 border border-green-300 rounded-lg p-6">
-            <h2 className="text-lg font-bold text-green-900 mb-4">🕐 Turno en progreso</h2>
-            <p className="text-sm mb-4">Iniciado: {new Date(turnoActivo.inicio).toLocaleTimeString()}</p>
+        <section aria-label="Disponibilidad y entregas de hoy" className="space-y-5 rounded-2xl border-2 border-green-800 bg-white p-6 shadow-md">
+          <div>
+            <p role="status" className={`text-3xl font-extrabold ${turnoActivo ? 'text-green-900' : 'text-gray-900'}`}>
+              {turnoActivo ? 'Disponible' : 'No disponible'}
+            </p>
             <button
-              onClick={() => navigate('/repartidor/turno/cerrar')}
-              className="w-full bg-red-600 text-white py-2 rounded hover:bg-red-700 transition"
+              type="button"
+              onClick={() => navigate('/repartidor/turno')}
+              className={`mt-4 min-h-16 w-full rounded-xl px-5 py-4 text-xl font-bold text-white ${
+                turnoActivo ? 'bg-red-700 hover:bg-red-800' : 'bg-green-900 hover:bg-green-800'
+              }`}
             >
-              Cerrar turno
+              {turnoActivo ? 'Cambiar a no disponible' : 'Cambiar a disponible'}
             </button>
           </div>
-        ) : (
-          <div className="bg-yellow-100 border border-yellow-300 rounded-lg p-6">
-            <h2 className="text-lg font-bold text-yellow-900 mb-4">⏸️ Sin turno activo</h2>
-            <button
-              onClick={() => navigate('/repartidor/turno/iniciar')}
-              className="w-full bg-green-900 text-white py-2 rounded hover:bg-green-800 transition"
-            >
-              Iniciar turno
-            </button>
+          <div className="rounded-xl bg-blue-50 p-4">
+            <p className="text-base font-semibold text-blue-950">Entregas de hoy</p>
+            <p className="mt-1 text-3xl font-extrabold text-blue-950">{entregasHoy}</p>
           </div>
-        )}
+          {turnoActivo && (
+            <p className="text-base text-gray-800">
+              Turno iniciado: {new Date(turnoActivo.inicio).toLocaleTimeString()}
+            </p>
+          )}
+        </section>
 
         {/* Asignaciones */}
         <div className="bg-white rounded-lg shadow-md p-6">

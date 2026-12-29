@@ -5,15 +5,17 @@ import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { Solicitud, TurnoChofer, Viaje } from '../../types/database';
+import type { Solicitud, TurnoChofer, Vehiculo, Viaje } from '../../types/database';
 
 export const ChoferDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
   const [turnoActivo, setTurnoActivo] = useState<TurnoChofer | null>(null);
+  const [vehiculoTurno, setVehiculoTurno] = useState<Pick<Vehiculo, 'tipo' | 'numero_economico' | 'color' | 'placa'> | null>(null);
   const [viajeActual, setViajeActual] = useState<Viaje | null>(null);
   const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
+  const [gananciasHoy, setGananciasHoy] = useState(0);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,6 +24,7 @@ export const ChoferDashboard: React.FC = () => {
 
     try {
       setCargando(true);
+      setError(null);
 
       const { data: chofer, error: driverError } = await supabase
         .from('choferes')
@@ -40,7 +43,45 @@ export const ChoferDashboard: React.FC = () => {
 
       setTurnoActivo(turno || null);
 
+      const inicioHoy = new Date();
+      inicioHoy.setHours(0, 0, 0, 0);
+      const inicioHoyIso = inicioHoy.toISOString();
+      const [viajesHoy, mandadosHoy] = await Promise.all([
+        supabase
+          .from('viajes')
+          .select('tarifa_chofer')
+          .eq('chofer_id', chofer.id)
+          .eq('estado', 'completado')
+          .gte('fin_viaje', inicioHoyIso),
+        supabase
+          .from('mandados')
+          .select('precio_mandado')
+          .eq('chofer_id', chofer.id)
+          .eq('estado', 'entregado')
+          .eq('pago_mandado_estado', 'pagado')
+          .gte('entregado_en', inicioHoyIso),
+      ]);
+      if (viajesHoy.error) throw viajesHoy.error;
+      if (mandadosHoy.error) throw mandadosHoy.error;
+      const gananciasViajes = (viajesHoy.data ?? []).reduce(
+        (total, viaje) => total + Number(viaje.tarifa_chofer ?? 0),
+        0,
+      );
+      const gananciasMandados = (mandadosHoy.data ?? []).reduce(
+        (total, mandado) => total + Number(mandado.precio_mandado ?? 0),
+        0,
+      );
+      setGananciasHoy(gananciasViajes + gananciasMandados);
+
       if (turno) {
+        const { data: vehiculo, error: vehicleError } = await supabase
+          .from('vehiculos')
+          .select('tipo, numero_economico, color, placa')
+          .eq('id', turno.vehiculo_id)
+          .maybeSingle();
+        if (vehicleError) throw vehicleError;
+        setVehiculoTurno(vehiculo);
+
         // Cargar viaje en progreso
         const { data: viaje, error: rideError } = await supabase
           .from('viajes')
@@ -62,6 +103,7 @@ export const ChoferDashboard: React.FC = () => {
 
         setSolicitudes(solicits || []);
       } else {
+        setVehiculoTurno(null);
         setViajeActual(null);
         setSolicitudes([]);
       }
@@ -81,32 +123,65 @@ export const ChoferDashboard: React.FC = () => {
 
   if (cargando) return <Loading />;
 
+  const modoTurno = turnoActivo
+    ? [
+      turnoActivo.acepta_pasajeros ? 'Pasajeros' : null,
+      turnoActivo.acepta_mandados ? 'Mandados' : null,
+    ].filter(Boolean).join(' y ') || 'Sin servicios seleccionados'
+    : 'Se elige al iniciar el turno';
+  const resumenVehiculo = vehiculoTurno
+    ? [
+      vehiculoTurno.tipo,
+      vehiculoTurno.numero_economico ? `N.º ${vehiculoTurno.numero_economico}` : null,
+      vehiculoTurno.color,
+      vehiculoTurno.placa ? `Placa ${vehiculoTurno.placa}` : 'Sin placa',
+    ].filter(Boolean).join(' · ')
+    : 'Se selecciona al iniciar el turno';
+
   return (
     <div className="min-h-screen bg-gray-50">
-      <NavBar titulo={turnoActivo ? '✅ Turno activo' : '⏸️ Sin turno'} mostrarRetorno={false} />
+      <NavBar titulo={turnoActivo ? 'En línea' : 'No disponible'} mostrarRetorno={false} />
 
       <div className="max-w-2xl mx-auto p-6 space-y-6">
-        {/* Estado del turno */}
-        {turnoActivo ? (
-          <div className="bg-green-100 border border-green-300 rounded-lg p-6">
-            <h2 className="text-lg font-bold text-green-900 mb-4">🕐 Turno en progreso</h2>
-            <p className="text-sm mb-4">Iniciado: {new Date(turnoActivo.inicio).toLocaleTimeString()}</p>
+        <section aria-label="Disponibilidad y resumen del chofer" className="space-y-5 rounded-2xl border-2 border-green-800 bg-white p-6 shadow-md">
+          <div>
+            <p role="status" className={`text-3xl font-extrabold ${turnoActivo ? 'text-green-900' : 'text-gray-900'}`}>
+              {turnoActivo ? 'En línea' : 'No disponible'}
+            </p>
             <button
-              onClick={() => navigate('/chofer/turno/cerrar')}
-              className="w-full bg-red-600 text-white py-2 rounded hover:bg-red-700 transition"
+              type="button"
+              onClick={() => navigate(turnoActivo ? '/chofer/turno/cierre' : '/chofer/turno')}
+              className={`mt-4 min-h-16 w-full rounded-xl px-5 py-4 text-xl font-bold text-white ${
+                turnoActivo ? 'bg-red-700 hover:bg-red-800' : 'bg-green-900 hover:bg-green-800'
+              }`}
             >
-              Cerrar turno
+              {turnoActivo ? 'Cambiar a no disponible' : 'Cambiar a en línea'}
             </button>
           </div>
-        ) : (
-          <div className="bg-yellow-100 border border-yellow-300 rounded-lg p-6">
-            <h2 className="text-lg font-bold text-yellow-900 mb-4">⏸️ Sin turno activo</h2>
-            <button
-              onClick={() => navigate('/chofer/turno')}
-              className="w-full bg-green-900 text-white py-2 rounded hover:bg-green-800 transition"
-            >
-              Iniciar turno
-            </button>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl bg-green-50 p-4">
+              <p className="text-base font-semibold text-green-950">Modo del turno</p>
+              <p className="mt-1 text-xl font-bold text-green-950">{modoTurno}</p>
+            </div>
+            <div className="rounded-xl bg-blue-50 p-4">
+              <p className="text-base font-semibold text-blue-950">Vehículo del turno</p>
+              <p className="mt-1 text-xl font-bold text-blue-950">{resumenVehiculo}</p>
+            </div>
+            <div className="rounded-xl bg-amber-50 p-4 sm:col-span-2">
+              <p className="text-base font-semibold text-amber-950">Ganancia de hoy</p>
+              <p className="mt-1 text-3xl font-extrabold text-amber-950">
+                {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(gananciasHoy)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {turnoActivo && (
+          <div className="rounded-lg border border-green-300 bg-green-100 p-5">
+            <h2 className="text-lg font-bold text-green-950">Turno en progreso</h2>
+            <p className="mt-1 text-base text-green-950">
+              Iniciado: {new Date(turnoActivo.inicio).toLocaleTimeString()}
+            </p>
           </div>
         )}
 

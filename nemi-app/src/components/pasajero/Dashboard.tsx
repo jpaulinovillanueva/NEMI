@@ -67,13 +67,20 @@ export const PasajeroDashboard: React.FC = () => {
       <NavBar titulo="Mis viajes" mostrarRetorno={false} />
 
       <div className="max-w-2xl mx-auto p-6 space-y-6">
-        {/* Botón principal: Solicitar viaje */}
-        <button
-          onClick={() => navigate('/pasajero/solicitar-viaje')}
-          className="w-full bg-green-900 text-white py-4 rounded-lg text-lg font-bold hover:bg-green-800 transition shadow-md"
-        >
-          + Solicitar viaje
-        </button>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button
+            onClick={() => navigate('/pasajero/solicitar-viaje')}
+            className="min-h-16 w-full rounded-xl bg-green-900 px-5 py-4 text-xl font-bold text-white shadow-md transition hover:bg-green-800"
+          >
+            Pedir viaje
+          </button>
+          <button
+            onClick={() => navigate('/pasajero/mandados')}
+            className="min-h-16 w-full rounded-xl bg-blue-800 px-5 py-4 text-xl font-bold text-white shadow-md transition hover:bg-blue-700"
+          >
+            Pedir mandado
+          </button>
+        </div>
 
         {/* Viaje activo */}
         {viajeActivo && (
