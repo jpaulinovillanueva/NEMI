@@ -8,6 +8,7 @@ type TestClient = Awaited<ReturnType<typeof getTestClient>>;
 
 const createdMandadoIds: string[] = [];
 const createdMovementIds: string[] = [];
+const createdOrderIds: string[] = [];
 const createdTurnIds: string[] = [];
 const createdVehicleIds: string[] = [];
 let driverId = '';
@@ -16,6 +17,8 @@ let zones: [string, string] = ['', ''];
 let vehicleId = '';
 let turnId = '';
 let commerceId = '';
+let commerceName = '';
+let originalCommerceOpen = true;
 let center = { lat: 0, lng: 0 };
 
 function row<T>(data: T | T[] | null): T | null {
@@ -108,6 +111,7 @@ async function proponerYConfirmar(
 }
 
 beforeEach(async () => {
+  commerceId = '';
   const driverProfile = await getTestProfile('chofer_b');
   const passengerProfile = await getTestProfile('pasajero_a');
   if (driverProfile.region_id !== passengerProfile.region_id) {
@@ -163,6 +167,13 @@ beforeEach(async () => {
     [turnId, driverId, vehicleId],
   );
   commerceId = await roleId('comercio_a', 'comercios');
+  const commerceResult = await queryAsServiceRole(
+    'SELECT nombre_establecimiento, abierto FROM public.comercios WHERE id = $1',
+    [commerceId],
+  );
+  if (commerceResult.rows.length !== 1) throw new Error('No se encontró el comercio fixture.');
+  commerceName = commerceResult.rows[0].nombre_establecimiento as string;
+  originalCommerceOpen = commerceResult.rows[0].abierto as boolean;
 });
 
 afterEach(async () => {
@@ -178,6 +189,10 @@ afterEach(async () => {
     await queryAsServiceRole('DELETE FROM public.mandados WHERE id = ANY($1::uuid[])', [createdMandadoIds]);
     createdMandadoIds.length = 0;
   }
+  if (createdOrderIds.length) {
+    await queryAsServiceRole('DELETE FROM public.pedidos WHERE id = ANY($1::uuid[])', [createdOrderIds]);
+    createdOrderIds.length = 0;
+  }
   if (createdTurnIds.length) {
     await queryAsServiceRole('DELETE FROM public.turnos_chofer WHERE id = ANY($1::uuid[])', [createdTurnIds]);
     createdTurnIds.length = 0;
@@ -185,6 +200,12 @@ afterEach(async () => {
   if (createdVehicleIds.length) {
     await queryAsServiceRole('DELETE FROM public.vehiculos WHERE id = ANY($1::uuid[])', [createdVehicleIds]);
     createdVehicleIds.length = 0;
+  }
+  if (commerceId) {
+    await queryAsServiceRole(
+      'UPDATE public.comercios SET abierto = $2 WHERE id = $1',
+      [commerceId, originalCommerceOpen],
+    );
   }
 });
 
@@ -410,6 +431,112 @@ describe('Flujo local de mandados', () => {
     const directCommerceRead = await commerce.from('mandados').select('*').eq('id', first.id);
     expect(directCommerceRead.error).toBeNull();
     expect(directCommerceRead.data).toEqual([]);
+  });
+
+  it('muestra comercios cerrados, bloquea compras nuevas y permite continuar mandados ya aceptados', async () => {
+    const passenger = await getTestClient('pasajero_a');
+    const driver = await getTestClient('chofer_b');
+    const commerce = await getTestClient('comercio_a');
+    const existing = await crearMandado(passenger, {
+      tipo: 'compra_adelanto',
+      metodo: 'transferencia_comercio',
+      monto: 100,
+      comercioId: commerceId,
+      descripcion: 'Mandado aceptado antes del cierre',
+    });
+    const transferConfirmation = await commerce.rpc('confirmar_transferencia_mandado', {
+      p_mandado_id: existing.id,
+    });
+    expect(transferConfirmation.error).toBeNull();
+    await proponerYConfirmar(passenger, driver, existing.id);
+    expect((await transicionar(driver, existing.id, 'confirmar_monto_compra', {
+      p_monto_mercancia: 100,
+    })).error).toBeNull();
+    expect((await transicionar(passenger, existing.id, 'confirmar_compra')).error).toBeNull();
+
+    const newOrder = await commerce.from('pedidos').insert({
+      comercio_id: commerceId,
+      cliente_nombre: 'Cliente de prueba',
+      cliente_telefono: '5550100',
+      cliente_lat: center.lat,
+      cliente_lng: center.lng,
+      cliente_referencia: 'Centro',
+      articulos: [{ nombre: 'Producto de prueba', cantidad: 1, precio: 50 }],
+      total_pedido: 50,
+      estado: 'pendiente',
+      metodo_pago: 'efectivo',
+    }).select('id').single();
+    if (newOrder.error) throw newOrder.error;
+    if (!newOrder.data?.id) throw new Error('No se pudo crear el pedido abierto de prueba.');
+    const orderId = newOrder.data.id as string;
+    createdOrderIds.push(orderId);
+    const confirmedOrder = await commerce.from('pedidos')
+      .update({ estado: 'confirmado' })
+      .eq('id', orderId)
+      .eq('estado', 'pendiente')
+      .select('estado')
+      .maybeSingle();
+    expect(confirmedOrder.error).toBeNull();
+    expect(confirmedOrder.data?.estado).toBe('confirmado');
+
+    await queryAsServiceRole(
+      'UPDATE public.comercios SET abierto = false WHERE id = $1',
+      [commerceId],
+    );
+
+    const catalog = await passenger.rpc('listar_comercios_mandados', { p_region_id: regionId });
+    expect(catalog.error).toBeNull();
+    const closedCommerce = (catalog.data as Array<Record<string, unknown>>)
+      .find(item => item.id === commerceId);
+    expect(closedCommerce).toMatchObject({
+      abierto: false,
+      horario_apertura: expect.any(String),
+      horario_cierre: expect.any(String),
+    });
+
+    const rejectedPurchase = await crearMandado(passenger, {
+      tipo: 'compra_adelanto',
+      metodo: 'efectivo_adelantado',
+      monto: 100,
+      comercioId: commerceId,
+    }).catch(error => error);
+    expect(rejectedPurchase.code).toBe('P0001');
+    expect(rejectedPurchase.message).toContain('cerrado');
+
+    const rejectedManualPurchase = await crearMandado(passenger, {
+      tipo: 'compra_adelanto',
+      metodo: 'efectivo_adelantado',
+      monto: 100,
+      comercioNombre: commerceName,
+    }).catch(error => error);
+    expect(rejectedManualPurchase.code).toBe('P0001');
+    expect(rejectedManualPurchase.message).toContain('cerrado');
+
+    const rejectedOrder = await commerce.from('pedidos').insert({
+      comercio_id: commerceId,
+      cliente_nombre: 'Cliente de prueba',
+      cliente_telefono: '5550100',
+      cliente_lat: center.lat,
+      cliente_lng: center.lng,
+      cliente_referencia: 'Centro',
+      articulos: [{ nombre: 'Producto de prueba', cantidad: 1, precio: 50 }],
+      total_pedido: 50,
+      estado: 'pendiente',
+      metodo_pago: 'efectivo',
+    });
+    expect(rejectedOrder.error?.code).toBe('P0001');
+    expect(rejectedOrder.error?.message).toContain('cerrado');
+
+    const continuedOrder = await commerce.from('pedidos')
+      .update({ estado: 'preparando' })
+      .eq('id', orderId)
+      .eq('estado', 'confirmado')
+      .select('estado')
+      .maybeSingle();
+    expect(continuedOrder.error).toBeNull();
+    expect(continuedOrder.data?.estado).toBe('preparando');
+    expect((await transicionar(driver, existing.id, 'recogido')).error).toBeNull();
+    expect((await transicionar(driver, existing.id, 'en_camino')).error).toBeNull();
   });
 
   it('cierra solo llevar como pagado con un movimiento de comisión y bloquea un segundo servicio activo', async () => {

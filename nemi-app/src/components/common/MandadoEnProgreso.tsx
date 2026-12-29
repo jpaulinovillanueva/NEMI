@@ -293,6 +293,10 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
       setError('Selecciona un comercio registrado o escribe el nombre del comercio.');
       return;
     }
+    if (compra && selectedCommerce && !selectedCommerce.abierto) {
+      setError('Este comercio está cerrado y no puede recibir mandados nuevos.');
+      return;
+    }
 
     setProcesando(true);
     setError(null);
@@ -510,9 +514,14 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
                   className="mt-1 w-full rounded border border-gray-300 p-3"
                 >
                   <option value="">Comercio no registrado</option>
-                  {comercios.map(commerce => (
-                    <option key={commerce.id} value={commerce.id}>{commerce.nombre} — {commerce.direccion}</option>
-                  ))}
+                  {comercios.map(commerce => {
+                    const horario = `${commerce.horario_apertura.slice(0, 5)}–${commerce.horario_cierre.slice(0, 5)}`;
+                    return (
+                      <option key={commerce.id} value={commerce.id} disabled={!commerce.abierto}>
+                        {commerce.nombre} — {commerce.direccion} · {commerce.abierto ? 'Abierto' : 'Cerrado'} · horario {horario}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
               {!comercioId && (

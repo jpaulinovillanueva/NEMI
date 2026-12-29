@@ -7,19 +7,26 @@ import { comisionService, type ResumenComision } from '../../services/comision';
 import { mandadoService } from '../../services/mandado';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { Pedido, TransferenciaMandadoComercio } from '../../types/database';
+import type { Comercio, Pedido, TransferenciaMandadoComercio } from '../../types/database';
 
 export const ComercialoDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
+  const [comercio, setComercio] = useState<Pick<
+    Comercio,
+    'id' | 'abierto' | 'horario_apertura' | 'horario_cierre'
+  > | null>(null);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
+  const [pedidosNuevos, setPedidosNuevos] = useState(0);
+  const [ventasHoy, setVentasHoy] = useState(0);
   const [pedidoActivo, setPedidoActivo] = useState<Pedido | null>(null);
   const [transferenciasMandados, setTransferenciasMandados] = useState<TransferenciaMandadoComercio[]>([]);
   const [confirmandoTransferencia, setConfirmandoTransferencia] = useState<string | null>(null);
   const [errorTransferencia, setErrorTransferencia] = useState<string | null>(null);
   const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [actualizandoDisponibilidad, setActualizandoDisponibilidad] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const cargarPedidos = useCallback(async () => {
@@ -31,8 +38,22 @@ export const ComercialoDashboard: React.FC = () => {
 
       const comercio = await comercioService.obtenerComercioPorPerfil(usuario.id);
       if (!comercio) throw new Error('No hay un comercio vinculado a esta cuenta.');
+      setComercio(comercio);
       const todosLosPedidos = await comercioService.obtenerPedidosComercio(comercio.id);
       setPedidos(todosLosPedidos.slice(0, 20));
+      setPedidosNuevos(todosLosPedidos.filter(pedido => pedido.estado === 'pendiente').length);
+      const inicioDelDia = new Date();
+      inicioDelDia.setHours(0, 0, 0, 0);
+      const inicioDeManana = new Date(inicioDelDia);
+      inicioDeManana.setDate(inicioDeManana.getDate() + 1);
+      setVentasHoy(todosLosPedidos
+        .filter(pedido => {
+          const actualizado = new Date(pedido.actualizado_en).getTime();
+          return pedido.estado === 'entregado'
+            && actualizado >= inicioDelDia.getTime()
+            && actualizado < inicioDeManana.getTime();
+        })
+        .reduce((total, pedido) => total + Number(pedido.total_pedido), 0));
       setResumenComision(await comisionService.obtenerResumen());
       try {
         setTransferenciasMandados(await mandadoService.listarTransferenciasComercio());
@@ -51,6 +72,21 @@ export const ComercialoDashboard: React.FC = () => {
       setCargando(false);
     }
   }, [perfil, usuario]);
+
+  const cambiarDisponibilidad = async () => {
+    if (!comercio || actualizandoDisponibilidad) return;
+    setActualizandoDisponibilidad(true);
+    setError(null);
+    try {
+      const abierto = await comercioService.actualizarDisponibilidad(comercio.id, !comercio.abierto);
+      setComercio({ ...comercio, abierto });
+    } catch (caught) {
+      console.error('Error actualizando disponibilidad del comercio:', caught);
+      setError('No se pudo actualizar la disponibilidad del comercio. Intenta de nuevo.');
+    } finally {
+      setActualizandoDisponibilidad(false);
+    }
+  };
 
   const confirmarTransferencia = async (mandadoId: string) => {
     setConfirmandoTransferencia(mandadoId);
@@ -158,6 +194,48 @@ export const ComercialoDashboard: React.FC = () => {
               )}
             </article>
           ))}
+        </section>
+
+        {comercio && (
+          <section
+            aria-label="Disponibilidad del comercio"
+            className="rounded-lg border border-green-200 bg-white p-5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">Disponibilidad</h2>
+                <p role="status" className={`mt-1 text-2xl font-bold ${comercio.abierto ? 'text-green-800' : 'text-red-800'}`}>
+                  {comercio.abierto ? 'Abierto' : 'Cerrado'}
+                </p>
+                <p className="mt-1 text-sm text-gray-600">
+                  Horario habitual: {comercio.horario_apertura.slice(0, 5)}–{comercio.horario_cierre.slice(0, 5)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void cambiarDisponibilidad()}
+                disabled={actualizandoDisponibilidad}
+                className="rounded-lg bg-green-900 px-6 py-3 text-lg font-semibold text-white hover:bg-green-800 disabled:opacity-50"
+              >
+                {actualizandoDisponibilidad
+                  ? 'Actualizando...'
+                  : comercio.abierto ? 'Cerrar comercio' : 'Abrir comercio'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        <section aria-label="Resumen de hoy" className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-lg bg-white p-5 shadow-sm">
+            <p className="text-sm font-semibold text-gray-600">Pedidos nuevos</p>
+            <p className="mt-1 text-4xl font-bold text-blue-950">{pedidosNuevos}</p>
+          </div>
+          <div className="rounded-lg bg-white p-5 shadow-sm">
+            <p className="text-sm font-semibold text-gray-600">Ventas de hoy</p>
+            <p className="mt-1 text-4xl font-bold text-green-900">
+              {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(ventasHoy)}
+            </p>
+          </div>
         </section>
 
         {/* Pedido activo */}

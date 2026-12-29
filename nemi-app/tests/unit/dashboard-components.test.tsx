@@ -103,7 +103,12 @@ beforeEach(() => {
   queryData.lists = {};
   queryData.ranged = {};
   queryData.single.choferes = { id: 'driver-role-1' };
-  queryData.single.comercios = { id: 'commerce-role-1' };
+  queryData.single.comercios = {
+    id: 'commerce-role-1',
+    abierto: true,
+    horario_apertura: '08:00:00',
+    horario_cierre: '18:00:00',
+  };
   queryData.single.repartidores = { id: 'courier-role-1' };
   supabaseMock.rpc.mockResolvedValue({
     data: [{
@@ -124,6 +129,7 @@ beforeEach(() => {
   });
   supabaseMock.from.mockImplementation((table: string) => {
     let hasDateRange = false;
+    let updateValues: Record<string, unknown> | null = null;
     const builder = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
@@ -144,14 +150,19 @@ beforeEach(() => {
           error: null,
         }).then(resolve, reject),
       maybeSingle: vi.fn().mockImplementation(async () => ({
-        data: queryData.single[table] ?? null,
+        data: queryData.single[table]
+          ? { ...queryData.single[table], ...updateValues }
+          : null,
         error: null,
       })),
       single: vi.fn().mockImplementation(async () => ({
         data: queryData.single[table] ?? null,
         error: null,
       })),
-      update: vi.fn().mockReturnThis(),
+      update: vi.fn((values?: Record<string, unknown>) => {
+        updateValues = values ?? null;
+        return builder;
+      }),
     };
     return builder;
   });
@@ -259,6 +270,40 @@ describe('dashboards por rol', () => {
     expect(screen.getByLabelText('Saldo de comisión')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Ver detalles' }));
     expect(screen.getByTestId('path')).toHaveTextContent('/comercio/pedido/order-active');
+  });
+
+  it('muestra disponibilidad, pedidos nuevos y ventas de hoy, y permite cerrar el comercio', async () => {
+    queryData.lists.pedidos = [
+      { ...activeOrder, id: 'order-new', estado: 'pendiente' },
+      {
+        ...activeOrder,
+        id: 'order-delivered-today',
+        estado: 'entregado',
+        total_pedido: 125,
+        actualizado_en: new Date().toISOString(),
+      },
+      {
+        ...activeOrder,
+        id: 'order-delivered-yesterday',
+        estado: 'entregado',
+        total_pedido: 300,
+        actualizado_en: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ];
+    const user = userEvent.setup();
+    renderDashboard(<ComercialoDashboard />);
+
+    const availability = await screen.findByRole('region', { name: 'Disponibilidad del comercio' });
+    expect(within(availability).getByRole('status')).toHaveTextContent('Abierto');
+    expect(within(availability).getByText(/Horario habitual/)).toHaveTextContent('Horario habitual: 08:00–18:00');
+    expect(screen.getByLabelText('Resumen de hoy')).toHaveTextContent('Pedidos nuevos1');
+    expect(screen.getByLabelText('Resumen de hoy')).toHaveTextContent(
+      new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(125),
+    );
+
+    await user.click(within(availability).getByRole('button', { name: 'Cerrar comercio' }));
+    expect(await within(availability).findByRole('status')).toHaveTextContent('Cerrado');
+    expect(within(availability).getByRole('button', { name: 'Abrir comercio' })).toBeInTheDocument();
   });
 
   it('presenta repartidor no disponible y abre el flujo existente para ponerse disponible', async () => {

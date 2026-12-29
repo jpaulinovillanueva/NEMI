@@ -1,5 +1,5 @@
 import { supabase } from '../config/supabase';
-import type { Pedido } from '../types/database';
+import type { Comercio, Pedido } from '../types/database';
 import { transicionarPedido, type EstadoPedido } from './pedidos';
 
 export interface ProductoInput {
@@ -20,15 +20,30 @@ export interface Producto extends ProductoInput {
 }
 
 export const comercioService = {
-  async obtenerComercioPorPerfil(perfilId: string): Promise<{ id: string } | null> {
+  async obtenerComercioPorPerfil(
+    perfilId: string,
+  ): Promise<Pick<Comercio, 'id' | 'abierto' | 'horario_apertura' | 'horario_cierre'> | null> {
     const { data, error } = await supabase
       .from('comercios')
-      .select('id')
+      .select('id, abierto, horario_apertura, horario_cierre')
       .eq('perfil_id', perfilId)
       .maybeSingle();
 
     if (error) throw error;
     return data;
+  },
+
+  async actualizarDisponibilidad(comercioId: string, abierto: boolean): Promise<boolean> {
+    const { data, error } = await supabase
+      .from('comercios')
+      .update({ abierto })
+      .eq('id', comercioId)
+      .select('abierto')
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) throw new Error('No se encontró el comercio para actualizar su disponibilidad.');
+    return data.abierto;
   },
 
   async registrarComercio(

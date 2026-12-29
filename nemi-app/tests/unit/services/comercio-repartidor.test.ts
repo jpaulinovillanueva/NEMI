@@ -30,17 +30,56 @@ beforeEach(() => {
 describe('comercioService', () => {
   it('resuelve el comercio por el perfil autenticado y distingue el caso no registrado', async () => {
     const postgrest = queuePostgrestResponses(supabaseMock, [
-      ok({ id: 'commerce-1' }),
+      ok({
+        id: 'commerce-1',
+        abierto: true,
+        horario_apertura: '08:00:00',
+        horario_cierre: '18:00:00',
+      }),
       ok(null),
       failed('commerce lookup denied', '42501'),
     ]);
 
     await expect(comercioService.obtenerComercioPorPerfil('profile-1'))
-      .resolves.toEqual({ id: 'commerce-1' });
+      .resolves.toEqual({
+        id: 'commerce-1',
+        abierto: true,
+        horario_apertura: '08:00:00',
+        horario_cierre: '18:00:00',
+      });
     await expect(comercioService.obtenerComercioPorPerfil('profile-2')).resolves.toBeNull();
     await expect(comercioService.obtenerComercioPorPerfil('profile-3'))
       .rejects.toThrow('commerce lookup denied');
+    expect(postgrest.calls).toContainEqual({
+      table: 'comercios',
+      method: 'select',
+      args: ['id, abierto, horario_apertura, horario_cierre'],
+    });
     expect(postgrest.calls).toContainEqual({ table: 'comercios', method: 'eq', args: ['perfil_id', 'profile-1'] });
+  });
+
+  it('actualiza solamente abierto y propaga error o comercio inexistente', async () => {
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ abierto: false }),
+      ok(null),
+      failed('availability update denied', '42501'),
+    ]);
+
+    await expect(comercioService.actualizarDisponibilidad('commerce-1', false)).resolves.toBe(false);
+    await expect(comercioService.actualizarDisponibilidad('missing', true))
+      .rejects.toThrow('No se encontró el comercio para actualizar su disponibilidad.');
+    await expect(comercioService.actualizarDisponibilidad('commerce-1', true))
+      .rejects.toThrow('availability update denied');
+    expect(postgrest.calls).toContainEqual({
+      table: 'comercios',
+      method: 'update',
+      args: [{ abierto: false }],
+    });
+    expect(postgrest.calls.some(call =>
+      call.table === 'comercios'
+      && call.method === 'update'
+      && 'activo' in (call.args[0] as Record<string, unknown>),
+    )).toBe(false);
   });
 
   it('detiene el alta del comercio si falla la carga de su foto', async () => {

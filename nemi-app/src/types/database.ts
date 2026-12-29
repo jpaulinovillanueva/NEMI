@@ -169,6 +169,9 @@ export interface ComercioMandado {
   id: string;
   nombre: string;
   direccion: string;
+  abierto: boolean;
+  horario_apertura: string;
+  horario_cierre: string;
 }
 
 export interface TransferenciaMandadoComercio {
@@ -272,6 +275,9 @@ export interface Comercio {
   lng: number;
   telefono_contacto: string;
   activo: boolean;
+  abierto: boolean;
+  horario_apertura: string;
+  horario_cierre: string;
   creado_en: string;
   actualizado_en: string;
 }

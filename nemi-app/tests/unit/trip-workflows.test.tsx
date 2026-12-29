@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore, useViajeStore } from '../../src/stores';
 
-const { hooksMock, viajeServiceMock, supabaseMock } = vi.hoisted(() => ({
+const { hooksMock, viajeServiceMock, mandadoServiceMock, supabaseMock } = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -12,6 +12,11 @@ const { hooksMock, viajeServiceMock, supabaseMock } = vi.hoisted(() => ({
     crearSolicitud: vi.fn(),
     obtenerZonas: vi.fn(),
     obtenerSolicitud: vi.fn(),
+  },
+  mandadoServiceMock: {
+    obtenerConfiguracion: vi.fn(),
+    listarComercios: vi.fn(),
+    crear: vi.fn(),
   },
   supabaseMock: {
     from: vi.fn(),
@@ -21,6 +26,7 @@ const { hooksMock, viajeServiceMock, supabaseMock } = vi.hoisted(() => ({
 
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
+vi.mock('../../src/services/mandado', () => ({ mandadoService: mandadoServiceMock }));
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 vi.mock('../../src/components/common/MapPinSelector', () => ({
   default: ({
@@ -54,6 +60,7 @@ vi.mock('../../src/components/common/MapPinSelector', () => ({
 
 import { SolicitarViaje } from '../../src/components/pasajero/SolicitarViaje';
 import { SolicitudCancelacion } from '../../src/components/pasajero/SolicitudCancelacion';
+import { MandadoEnProgreso } from '../../src/components/common/MandadoEnProgreso';
 
 function LocationOutput() {
   const { pathname } = useLocation();
@@ -71,6 +78,21 @@ beforeEach(() => {
     { id: 'zone-destination', region_id: 'region-jona', nombre: 'Mercado', activa: true, operativa: true },
   ]);
   viajeServiceMock.obtenerSolicitud.mockResolvedValue(null);
+  mandadoServiceMock.obtenerConfiguracion.mockResolvedValue({
+    permitir_mandados: true,
+    permitir_compra_adelanto: true,
+    permitir_compra_chofer: true,
+    permitir_transferencia_comercio: true,
+    monto_maximo_compra_chofer: 500,
+  });
+  mandadoServiceMock.listarComercios.mockResolvedValue([{
+    id: 'commerce-closed',
+    nombre: 'Comercio cerrado',
+    direccion: 'Centro',
+    abierto: false,
+    horario_apertura: '08:00:00',
+    horario_cierre: '18:00:00',
+  }]);
   supabaseMock.rpc.mockResolvedValue({
     data: [{ exito: true, numero_cancelacion: 1, nivel: 'aviso', mensaje: 'Cancelación registrada como aviso' }],
     error: null,
@@ -187,6 +209,26 @@ describe('solicitar viaje', () => {
     renderRequest();
     expect(await screen.findByRole('button', { name: 'Solicitar viaje' })).toBeDisabled();
     expect(viajeServiceMock.crearSolicitud).not.toHaveBeenCalled();
+  });
+});
+
+describe('disponibilidad de comercios en mandados', () => {
+  it('muestra el comercio cerrado y evita que se seleccione para una compra', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <MandadoEnProgreso modo="solicitar" />
+      </MemoryRouter>,
+    );
+
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Tipo de mandado' }), 'compra_adelanto');
+    const commerceSelector = await screen.findByLabelText('Comercio Nemi (opcional)');
+    const closedOption = within(commerceSelector).getByRole('option', {
+      name: /Comercio cerrado.*Cerrado.*08:00–18:00/,
+    });
+
+    expect(closedOption).toBeDisabled();
+    expect(mandadoServiceMock.crear).not.toHaveBeenCalled();
   });
 });
 
