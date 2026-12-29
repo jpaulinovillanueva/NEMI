@@ -4,7 +4,13 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore, useViajeStore } from '../../src/stores';
 
-const { hooksMock, viajeServiceMock, mandadoServiceMock, supabaseMock } = vi.hoisted(() => ({
+const {
+  hooksMock,
+  viajeServiceMock,
+  mandadoServiceMock,
+  lugarGuardadoServiceMock,
+  supabaseMock,
+} = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -18,6 +24,10 @@ const { hooksMock, viajeServiceMock, mandadoServiceMock, supabaseMock } = vi.hoi
     listarComercios: vi.fn(),
     crear: vi.fn(),
   },
+  lugarGuardadoServiceMock: {
+    listar: vi.fn(),
+    crear: vi.fn(),
+  },
   supabaseMock: {
     from: vi.fn(),
     rpc: vi.fn(),
@@ -27,6 +37,7 @@ const { hooksMock, viajeServiceMock, mandadoServiceMock, supabaseMock } = vi.hoi
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
 vi.mock('../../src/services/mandado', () => ({ mandadoService: mandadoServiceMock }));
+vi.mock('../../src/services/lugarGuardado', () => ({ lugarGuardadoService: lugarGuardadoServiceMock }));
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 vi.mock('../../src/components/common/MapPinSelector', () => ({
   default: ({
@@ -62,6 +73,19 @@ import { SolicitarViaje } from '../../src/components/pasajero/SolicitarViaje';
 import { SolicitudCancelacion } from '../../src/components/pasajero/SolicitudCancelacion';
 import { MandadoEnProgreso } from '../../src/components/common/MandadoEnProgreso';
 
+const savedPlace = {
+  id: 'place-home',
+  perfil_id: 'pasajero-1',
+  nombre: 'Casa',
+  referencia_local: 'Portón verde frente a la farmacia',
+  lat: 18.75,
+  lng: -98.92,
+  region_id: 'region-jona',
+  zona_id: 'zone-saved',
+  creado_en: '2026-12-01T10:00:00Z',
+  actualizado_en: '2026-12-01T10:00:00Z',
+};
+
 function LocationOutput() {
   const { pathname } = useLocation();
   return <span data-testid="path">{pathname}</span>;
@@ -76,6 +100,7 @@ beforeEach(() => {
   viajeServiceMock.obtenerZonas.mockResolvedValue([
     { id: 'zone-origin', region_id: 'region-jona', nombre: 'Centro', activa: true, operativa: true },
     { id: 'zone-destination', region_id: 'region-jona', nombre: 'Mercado', activa: true, operativa: true },
+    { id: 'zone-saved', region_id: 'region-jona', nombre: 'Barrio Norte', activa: true, operativa: true },
   ]);
   viajeServiceMock.obtenerSolicitud.mockResolvedValue(null);
   mandadoServiceMock.obtenerConfiguracion.mockResolvedValue({
@@ -93,6 +118,8 @@ beforeEach(() => {
     horario_apertura: '08:00:00',
     horario_cierre: '18:00:00',
   }]);
+  lugarGuardadoServiceMock.listar.mockResolvedValue([]);
+  lugarGuardadoServiceMock.crear.mockResolvedValue(savedPlace);
   supabaseMock.rpc.mockResolvedValue({
     data: [{ exito: true, numero_cancelacion: 1, nivel: 'aviso', mensaje: 'Cancelación registrada como aviso' }],
     error: null,
@@ -155,6 +182,66 @@ describe('solicitar viaje', () => {
       idempotencyKey: expect.any(String),
     }));
     expect(useViajeStore.getState().viajeActivo).toEqual(solicitud);
+  });
+
+  it('rellena los puntos del viaje con lugares guardados y permite editar y guardar una referencia', async () => {
+    const customPlace = {
+      ...savedPlace,
+      id: 'place-custom',
+      nombre: 'Casa de mamá',
+      referencia_local: 'Casa, puerta azul y reja izquierda',
+    };
+    lugarGuardadoServiceMock.listar.mockResolvedValue([savedPlace]);
+    lugarGuardadoServiceMock.crear.mockResolvedValue(customPlace);
+    viajeServiceMock.crearSolicitud.mockResolvedValue({ id: 'request-saved-place' });
+    const user = userEvent.setup();
+    renderRequest();
+
+    const originPlaces = await screen.findByRole('region', { name: 'Lugares guardados para Punto de partida' });
+    await user.click(await within(originPlaces).findByRole('button', { name: /Casa/ }));
+    const originReference = screen.getByLabelText('Referencia Punto de partida');
+    expect(originReference).toHaveValue(savedPlace.referencia_local);
+    expect(screen.getByTestId('map-center-Punto de partida')).toHaveTextContent('18.75,-98.92');
+
+    await user.clear(originReference);
+    await user.type(originReference, 'Casa, puerta azul y reja izquierda');
+    await user.click(within(originPlaces).getByRole('button', { name: 'Guardar este lugar' }));
+    await user.selectOptions(within(originPlaces).getByLabelText('Nombre del lugar'), 'Personalizado');
+    await user.type(within(originPlaces).getByLabelText('Nombre personalizado'), 'Casa de mamá');
+    await user.click(within(originPlaces).getByRole('button', { name: 'Guardar lugar' }));
+
+    expect(lugarGuardadoServiceMock.crear).toHaveBeenCalledWith({
+      nombre: 'Casa de mamá',
+      referenciaLocal: 'Casa, puerta azul y reja izquierda',
+      lat: savedPlace.lat,
+      lng: savedPlace.lng,
+      regionId: 'region-jona',
+      zonaId: 'zone-saved',
+    });
+
+    const destinationPlaces = screen.getByRole('region', { name: 'Lugares guardados para Destino' });
+    await user.click(await within(destinationPlaces).findByRole('button', { name: /Casa de mamá/ }));
+    const destinationReference = screen.getByLabelText('Referencia Destino');
+    expect(destinationReference).toHaveValue(customPlace.referencia_local);
+    await user.clear(destinationReference);
+    await user.type(destinationReference, 'Mercado, entrada principal');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(viajeServiceMock.crearSolicitud).toHaveBeenCalledWith(expect.objectContaining({
+      regionId: 'region-jona',
+      zonaOrigenId: 'zone-saved',
+      zonaDestinoId: 'zone-saved',
+      origen: {
+        lat: savedPlace.lat,
+        lng: savedPlace.lng,
+        referencia: 'Casa, puerta azul y reja izquierda',
+      },
+      destino: {
+        lat: savedPlace.lat,
+        lng: savedPlace.lng,
+        referencia: 'Mercado, entrada principal',
+      },
+    }));
   });
 
   it('muestra errores del servicio y desbloquea el formulario', async () => {
@@ -229,6 +316,38 @@ describe('disponibilidad de comercios en mandados', () => {
 
     expect(closedOption).toBeDisabled();
     expect(mandadoServiceMock.crear).not.toHaveBeenCalled();
+  });
+
+  it('usa el lugar guardado como origen del mandado y mantiene editable el punto', async () => {
+    lugarGuardadoServiceMock.listar.mockResolvedValue([savedPlace]);
+    mandadoServiceMock.crear.mockResolvedValue({ id: 'mandado-saved-place' });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <MandadoEnProgreso modo="solicitar" />
+      </MemoryRouter>,
+    );
+
+    const originPlaces = await screen.findByRole('region', { name: 'Lugares guardados para Punto de partida' });
+    await user.click(await within(originPlaces).findByRole('button', { name: /Casa/ }));
+    const originReference = screen.getByLabelText('Referencia Punto de partida');
+    expect(originReference).toHaveValue(savedPlace.referencia_local);
+    expect(screen.getByTestId('map-center-Punto de partida')).toHaveTextContent('18.75,-98.92');
+    await user.clear(originReference);
+    await user.type(originReference, 'Casa, entrada del lado norte');
+    await user.type(screen.getByLabelText('Qué se lleva o compra'), 'Paquete de prueba');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Mercado municipal');
+    await user.click(screen.getByRole('button', { name: 'Solicitar mandado' }));
+
+    expect(mandadoServiceMock.crear).toHaveBeenCalledWith(expect.objectContaining({
+      regionId: 'region-jona',
+      zonaOrigenId: 'zone-saved',
+      origen: {
+        lat: savedPlace.lat,
+        lng: savedPlace.lng,
+        referencia: 'Casa, entrada del lado norte',
+      },
+    }));
   });
 });
 

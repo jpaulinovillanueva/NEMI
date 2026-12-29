@@ -4,6 +4,7 @@ import { supabase } from '../../config/supabase';
 import { viajeService } from '../../services/viaje';
 import { useViajeStore, useAuthStore } from '../../stores';
 import type { SolicitudViaje, Viaje, Zona } from '../../types/database';
+import { LugaresGuardados, useLugaresGuardados } from '../common/LugaresGuardados';
 import MapPinSelector from '../common/MapPinSelector';
 
 interface PuntoMapa {
@@ -24,6 +25,7 @@ function getErrorMessage(error: unknown): string {
 export const SolicitarViaje: React.FC = () => {
   const { usuario } = useAuth();
   const regionId = useAuthStore(state => state.regionId);
+  const lugaresGuardados = useLugaresGuardados(Boolean(usuario && regionId), usuario?.id);
   const setViajeActivo = useViajeStore(state => state.setViajeActivo);
   const [zonas, setZonas] = useState<Zona[]>([]);
   const [maxPasajeros, setMaxPasajeros] = useState<number | null>(null);
@@ -260,6 +262,50 @@ export const SolicitarViaje: React.FC = () => {
 
       {centroRegional && origen && destino ? (
         <>
+          {usuario && regionId && (
+            <>
+              <LugaresGuardados
+                titulo="Punto de partida"
+                lugares={lugaresGuardados.lugares}
+                cargando={lugaresGuardados.cargando}
+                regionId={regionId}
+                zonaId={zonaOrigenId}
+                zonas={zonas}
+                punto={origen}
+                disabled={!puedeSolicitar}
+                onGuardar={lugaresGuardados.guardar}
+                onSeleccionar={lugar => {
+                  if (lugar.region_id !== regionId) return;
+                  setOrigen({
+                    lat: lugar.lat,
+                    lng: lugar.lng,
+                    referencia: lugar.referencia_local,
+                  });
+                  if (lugar.zona_id) setZonaOrigenId(lugar.zona_id);
+                }}
+              />
+              <LugaresGuardados
+                titulo="Destino"
+                lugares={lugaresGuardados.lugares}
+                cargando={lugaresGuardados.cargando}
+                regionId={regionId}
+                zonaId={zonaDestinoId}
+                zonas={zonas}
+                punto={destino}
+                disabled={!puedeSolicitar}
+                onGuardar={lugaresGuardados.guardar}
+                onSeleccionar={lugar => {
+                  if (lugar.region_id !== regionId) return;
+                  setDestino({
+                    lat: lugar.lat,
+                    lng: lugar.lng,
+                    referencia: lugar.referencia_local,
+                  });
+                  if (lugar.zona_id) setZonaDestinoId(lugar.zona_id);
+                }}
+              />
+            </>
+          )}
           <MapPinSelector
             titulo="Punto de partida"
             lat={origen.lat}
@@ -330,6 +376,11 @@ export const SolicitarViaje: React.FC = () => {
       )}
 
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error}</div>}
+      {lugaresGuardados.error && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
+          No se pudieron cargar tus lugares guardados: {lugaresGuardados.error}
+        </div>
+      )}
       {mensaje && <p role="status" className="rounded-lg bg-green-50 p-4 text-green-800">{mensaje}</p>}
 
       {solicitud && (

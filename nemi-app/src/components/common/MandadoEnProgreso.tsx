@@ -10,6 +10,7 @@ import {
   type ReferenciaClienteMandado,
 } from '../../services/mandado';
 import { comisionService, type ResumenComision } from '../../services/comision';
+import { LugaresGuardados, useLugaresGuardados } from './LugaresGuardados';
 import type {
   ComercioMandado,
   ConfiguracionMandados,
@@ -68,6 +69,10 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
   const regionId = useAuthStore(state => state.regionId);
+  const lugaresGuardados = useLugaresGuardados(
+    modo === 'solicitar' && Boolean(usuario && regionId),
+    usuario?.id,
+  );
   const [zonas, setZonas] = useState<Zona[]>([]);
   const [config, setConfig] = useState<ConfiguracionMandados | null>(null);
   const [comercios, setComercios] = useState<ComercioMandado[]>([]);
@@ -557,6 +562,50 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
 
           {centroRegional && origen && destino && (
             <>
+              {usuario && regionId && (
+                <>
+                  <LugaresGuardados
+                    titulo="Punto de partida"
+                    lugares={lugaresGuardados.lugares}
+                    cargando={lugaresGuardados.cargando}
+                    regionId={regionId}
+                    zonaId={zonaOrigenId}
+                    zonas={zonas}
+                    punto={origen}
+                    disabled={procesando || !config?.permitir_mandados}
+                    onGuardar={lugaresGuardados.guardar}
+                    onSeleccionar={lugar => {
+                      if (lugar.region_id !== regionId) return;
+                      setOrigen({
+                        lat: lugar.lat,
+                        lng: lugar.lng,
+                        referencia: lugar.referencia_local,
+                      });
+                      if (lugar.zona_id) setZonaOrigenId(lugar.zona_id);
+                    }}
+                  />
+                  <LugaresGuardados
+                    titulo="Destino"
+                    lugares={lugaresGuardados.lugares}
+                    cargando={lugaresGuardados.cargando}
+                    regionId={regionId}
+                    zonaId={zonaDestinoId}
+                    zonas={zonas}
+                    punto={destino}
+                    disabled={procesando || !config?.permitir_mandados}
+                    onGuardar={lugaresGuardados.guardar}
+                    onSeleccionar={lugar => {
+                      if (lugar.region_id !== regionId) return;
+                      setDestino({
+                        lat: lugar.lat,
+                        lng: lugar.lng,
+                        referencia: lugar.referencia_local,
+                      });
+                      if (lugar.zona_id) setZonaDestinoId(lugar.zona_id);
+                    }}
+                  />
+                </>
+              )}
               <MapPinSelector
                 titulo="Punto de partida"
                 lat={origen.lat}
@@ -586,6 +635,11 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
                   : 'Mercancía: entregarás el efectivo al chofer antes de la compra. Mandado: lo pagas por separado al entregar; precio por confirmar.'}
           </section>
           {error && <p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
+          {lugaresGuardados.error && (
+            <p role="alert" className="rounded bg-red-50 p-3 text-red-800">
+              No se pudieron cargar tus lugares guardados: {lugaresGuardados.error}
+            </p>
+          )}
           {mensaje && <p role="status" className="rounded bg-green-50 p-3 text-green-800">{mensaje}</p>}
           {zonas.length === 0 && (
             <p role="alert" className="rounded bg-amber-50 p-3 text-amber-900">
