@@ -12,6 +12,7 @@ export const InicioSesion: React.FC = () => {
   const setRegionId = useAuthStore(state => state.setRegionId);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mostrarContrasena, setMostrarContrasena] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
 
@@ -30,22 +31,22 @@ export const InicioSesion: React.FC = () => {
       setTipoUsuario(perfil.tipo_usuario);
       if (perfil.region_id) setRegionId(perfil.region_id);
       navigate(rolService.obtenerRutaDashboard(perfil.tipo_usuario), { replace: true });
-    } catch (loginError) {
-      setError(loginError instanceof Error ? loginError.message : 'No se pudo iniciar sesión.');
+    } catch {
+      setError('No pudimos iniciar sesión. Revisa tu correo y contraseña e inténtalo otra vez.');
     } finally {
       setCargando(false);
     }
   };
 
   return (
-    <main className="min-h-screen bg-gradient-to-br from-green-900 to-green-800 flex items-center justify-center p-4">
-      <section className="bg-white rounded-lg shadow-xl p-8 w-full max-w-md">
-        <h1 className="text-3xl font-bold text-center mb-2 text-green-900">Nemi</h1>
-        <p className="text-center text-gray-600 mb-8">Inicia sesión en tu cuenta</p>
+    <main className="min-h-screen bg-green-900 px-4 py-8 sm:py-12">
+      <section className="mx-auto w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl sm:p-8">
+        <h1 className="text-center text-4xl font-bold text-green-950">Nemi</h1>
+        <p className="mb-6 mt-2 text-center text-lg text-gray-700">Inicia sesión en tu cuenta</p>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-5">
           <div>
-            <label htmlFor="login-email" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="login-email" className="mb-1 block text-lg font-semibold text-gray-900">
               Correo electrónico
             </label>
             <input
@@ -56,37 +57,54 @@ export const InicioSesion: React.FC = () => {
               required
               value={email}
               onChange={event => setEmail(event.target.value)}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg"
+              className="w-full rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
             />
           </div>
           <div>
-            <label htmlFor="login-password" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="login-password" className="mb-1 block text-lg font-semibold text-gray-900">
               Contraseña
             </label>
-            <input
-              id="login-password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={event => setPassword(event.target.value)}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg"
-            />
+            <div className="flex gap-2">
+              <input
+                id="login-password"
+                name="password"
+                type={mostrarContrasena ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={event => setPassword(event.target.value)}
+                className="min-w-0 flex-1 rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+              />
+              <button
+                type="button"
+                onClick={() => setMostrarContrasena(value => !value)}
+                className="min-h-12 rounded-lg border border-green-800 px-3 font-semibold text-green-950"
+                aria-label={mostrarContrasena ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              >
+                {mostrarContrasena ? 'Ocultar' : 'Mostrar'}
+              </button>
+            </div>
           </div>
           {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
           <button
             type="submit"
             disabled={cargando}
-            className="w-full bg-green-600 text-white py-2 rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50"
+            className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white hover:bg-green-900 disabled:opacity-60"
           >
             {cargando ? 'Iniciando sesión...' : 'Iniciar sesión'}
           </button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-gray-600">
-          ¿No tienes cuenta? <Link to="/registro" className="text-green-800 underline">Registrarse</Link>
-        </p>
+        <div className="mt-6 space-y-3 text-center text-lg">
+          <p>
+            <Link to="/recuperar-contrasena" className="font-semibold text-green-950 underline">
+              Olvidé mi contraseña
+            </Link>
+          </p>
+          <p className="text-gray-700">
+            ¿No tienes cuenta? <Link to="/registro" className="font-semibold text-green-950 underline">Registrarse</Link>
+          </p>
+        </div>
       </section>
     </main>
   );

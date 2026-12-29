@@ -8,6 +8,9 @@ const { supabaseMock } = vi.hoisted(() => ({
       signInWithPassword: vi.fn(),
       signOut: vi.fn(),
       getUser: vi.fn(),
+      getSession: vi.fn(),
+      resetPasswordForEmail: vi.fn(),
+      updateUser: vi.fn(),
     },
     storage: { from: vi.fn() },
   },
@@ -137,6 +140,33 @@ describe('authService', () => {
     const credentialsError = new Error('Invalid login credentials');
     supabaseMock.auth.signInWithPassword.mockResolvedValue({ data: null, error: credentialsError });
     await expect(authService.iniciarSesion(user.email, 'wrong-password')).rejects.toBe(credentialsError);
+  });
+
+  it('envía recuperación al callback indicado y propaga fallos', async () => {
+    supabaseMock.auth.resetPasswordForEmail.mockResolvedValue({ error: null });
+    await expect(authService.solicitarRecuperacion(
+      user.email,
+      'http://localhost:5173/nueva-contrasena',
+    )).resolves.toBeUndefined();
+    expect(supabaseMock.auth.resetPasswordForEmail).toHaveBeenCalledWith(
+      user.email,
+      { redirectTo: 'http://localhost:5173/nueva-contrasena' },
+    );
+
+    const error = new Error('request failed');
+    supabaseMock.auth.resetPasswordForEmail.mockResolvedValue({ error });
+    await expect(authService.solicitarRecuperacion(user.email, 'http://localhost:5173/nueva-contrasena'))
+      .rejects.toBe(error);
+  });
+
+  it('consulta la sesión y actualiza la contraseña mediante Auth', async () => {
+    const session = { user };
+    supabaseMock.auth.getSession.mockResolvedValue({ data: { session }, error: null });
+    supabaseMock.auth.updateUser.mockResolvedValue({ data: { user }, error: null });
+
+    await expect(authService.obtenerSesionRecuperacion()).resolves.toBe(session);
+    await expect(authService.actualizarContrasena('new-synthetic-password')).resolves.toEqual({ user });
+    expect(supabaseMock.auth.updateUser).toHaveBeenCalledWith({ password: 'new-synthetic-password' });
   });
 
   it('recupera y devuelve el usuario y el perfil autenticados', async () => {

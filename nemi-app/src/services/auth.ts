@@ -75,6 +75,23 @@ export const authService = {
     return data;
   },
 
+  async solicitarRecuperacion(email: string, redirectTo: string) {
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) throw error;
+  },
+
+  async obtenerSesionRecuperacion() {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    return data.session;
+  },
+
+  async actualizarContrasena(password: string) {
+    const { data, error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    return data;
+  },
+
   async cerrarSesion() {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;

@@ -18,6 +18,8 @@ import { ErrorState, Loading } from './components/common/States';
 
 const RegistroForm = lazy(() => import('./components/auth/RegistroForm').then(module => ({ default: module.RegistroForm })));
 const InicioSesion = lazy(() => import('./components/auth/InicioSesion').then(module => ({ default: module.InicioSesion })));
+const RecuperarContrasena = lazy(() => import('./components/auth/RecuperarContrasena').then(module => ({ default: module.RecuperarContrasena })));
+const NuevaContrasena = lazy(() => import('./components/auth/NuevaContrasena').then(module => ({ default: module.NuevaContrasena })));
 const CentroNotificaciones = lazy(() => import('./components/common/CentroNotificaciones').then(module => ({ default: module.CentroNotificaciones })));
 const PasajeroDashboard = lazy(() => import('./components/pasajero/Dashboard').then(module => ({ default: module.PasajeroDashboard })));
 const MisViajesPasajero = lazy(() => import('./components/pasajero/MisViajes').then(module => ({ default: module.MisViajesPasajero })));
@@ -111,6 +113,8 @@ function App() {
                     : <Loading mensaje="Cargando perfil..." />
                 : <RegistroForm />}
             />
+            <Route path="/recuperar-contrasena" element={<RecuperarContrasena />} />
+            <Route path="/nueva-contrasena" element={<NuevaContrasena />} />
 
             {/* Pasajero routes */}
             <Route

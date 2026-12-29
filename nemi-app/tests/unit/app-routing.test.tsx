@@ -9,6 +9,7 @@ const { hooksMock, authServiceMock, notificationServiceMock, offlineMock, syncMo
   },
   authServiceMock: {
     obtenerPerfil: vi.fn(),
+    obtenerSesionRecuperacion: vi.fn(),
   },
   notificationServiceMock: {
     inicializarNotificaciones: vi.fn(),
@@ -55,6 +56,7 @@ beforeEach(() => {
   hooksMock.useAuth.mockReturnValue({ usuario: null, cargando: false });
   notificationServiceMock.inicializarNotificaciones.mockResolvedValue({ estado: 'activo' });
   notificationServiceMock.obtenerHistorial.mockResolvedValue([]);
+  authServiceMock.obtenerSesionRecuperacion.mockResolvedValue(null);
 });
 
 describe('App', () => {
@@ -70,6 +72,17 @@ describe('App', () => {
     expect(syncMock.iniciar).toHaveBeenCalledOnce();
     unmount();
     expect(syncMock.detener).toHaveBeenCalledOnce();
+  });
+
+  it('mantiene accesibles las rutas públicas de recuperación de contraseña', async () => {
+    window.history.replaceState({}, '', '/recuperar-contrasena');
+    const { unmount } = render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Recupera tu contraseña' })).toBeInTheDocument();
+
+    unmount();
+    window.history.replaceState({}, '', '/nueva-contrasena');
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('El enlace venció o no es válido');
   });
 
   it('hidrata perfil, inicializa notificaciones y redirige al dashboard del rol', async () => {

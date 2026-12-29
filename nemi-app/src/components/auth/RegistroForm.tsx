@@ -4,42 +4,48 @@ import { authService, type RolRegistroPublico } from '../../services/auth';
 import { rolService } from '../../services/rol';
 import { supabase } from '../../config/supabase';
 import { useAuthStore } from '../../stores';
-import type { Perfil, Region, Zona } from '../../types/database';
+import type { Perfil, Region } from '../../types/database';
 
-function isPublicRegistrationRole(role: string): role is RolRegistroPublico {
-  return role === 'pasajero'
-    || role === 'chofer'
-    || role === 'comercio'
-    || role === 'repartidor';
+type RegionDisponible = Pick<Region, 'id' | 'nombre' | 'estado' | 'lat_centro' | 'lng_centro'>;
+type PasoRegion = 'formulario' | 'ubicacion' | 'confirmacion' | 'manual';
+
+const gradosARadianes = (grados: number) => grados * Math.PI / 180;
+
+function distanciaKm(latitud: number, longitud: number, region: RegionDisponible) {
+  const deltaLatitud = gradosARadianes(region.lat_centro - latitud);
+  const deltaLongitud = gradosARadianes(region.lng_centro - longitud);
+  const a = Math.sin(deltaLatitud / 2) ** 2
+    + Math.cos(gradosARadianes(latitud))
+    * Math.cos(gradosARadianes(region.lat_centro))
+    * Math.sin(deltaLongitud / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 export const RegistroForm: React.FC = () => {
   const navigate = useNavigate();
   const setUsuario = useAuthStore(state => state.setUsuario);
   const setPerfil = useAuthStore(state => state.setPerfil);
-  const setError = useAuthStore(state => state.setError);
-  const [regiones, setRegiones] = useState<Pick<Region, 'id' | 'nombre' | 'estado'>[]>([]);
-  const [zonas, setZonas] = useState<Pick<Zona, 'id' | 'nombre'>[]>([]);
-  const [zonaHabitualId, setZonaHabitualId] = useState('');
-
+  const [regiones, setRegiones] = useState<RegionDisponible[]>([]);
+  const [regionCandidataId, setRegionCandidataId] = useState('');
+  const [regionManualId, setRegionManualId] = useState('');
+  const [pasoRegion, setPasoRegion] = useState<PasoRegion>('formulario');
+  const [cargandoRegiones, setCargandoRegiones] = useState(true);
+  const [cargando, setCargando] = useState(false);
+  const [mostrandoContrasena, setMostrandoContrasena] = useState(false);
+  const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
   const [formData, setFormData] = useState<{
     email: string;
     password: string;
     nombre: string;
     telefono: string;
     tipoUsuario: RolRegistroPublico;
-    regionId: string;
   }>({
     email: '',
     password: '',
     nombre: '',
     telefono: '',
     tipoUsuario: 'pasajero',
-    regionId: '',
   });
-
-  const [cargando, setCargandoLocal] = useState(false);
-  const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -47,81 +53,31 @@ export const RegistroForm: React.FC = () => {
       try {
         const { data, error } = await supabase
           .from('regiones')
-          .select('id, nombre, estado')
+          .select('id, nombre, estado, lat_centro, lng_centro')
           .eq('activo', true)
           .eq('operativa', true)
           .order('nombre');
         if (!active) return;
         if (error) {
-          setError(error.message);
+          setErrorRegistro('No pudimos cargar las regiones. Inténtalo de nuevo más tarde.');
           return;
         }
-        const available = data ?? [];
-        setRegiones(available);
-        setFormData(current => ({
-          ...current,
-          regionId: current.regionId || available[0]?.id || '',
-        }));
-      } catch (error: unknown) {
-        if (active) setError(error instanceof Error ? error.message : 'No se pudieron cargar las regiones');
+        setRegiones(data ?? []);
+      } catch {
+        if (active) setErrorRegistro('No pudimos cargar las regiones. Inténtalo de nuevo más tarde.');
+      } finally {
+        if (active) setCargandoRegiones(false);
       }
     };
     void cargarRegiones();
     return () => {
       active = false;
     };
-  }, [setError]);
+  }, []);
 
-  useEffect(() => {
-    let active = true;
-    setZonas([]);
-    setZonaHabitualId('');
-    if (!formData.regionId) return () => { active = false; };
-
-    const cargarZonas = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('zonas')
-          .select('id, nombre')
-          .eq('region_id', formData.regionId)
-          .eq('activa', true)
-          .eq('operativa', true)
-          .order('nombre');
-        if (!active) return;
-        if (error) {
-          setError(error.message);
-          return;
-        }
-        setZonas(data ?? []);
-      } catch (error: unknown) {
-        if (active) setError(error instanceof Error ? error.message : 'No se pudieron cargar las zonas');
-      }
-    };
-    void cargarZonas();
-    return () => {
-      active = false;
-    };
-  }, [formData.regionId, setError]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    if (name === 'tipoUsuario') {
-      if (!isPublicRegistrationRole(value)) {
-        setError('El tipo de usuario seleccionado no es válido');
-        return;
-      }
-      setFormData(prev => ({ ...prev, tipoUsuario: value }));
-      return;
-    }
-    setFormData(prev => ({ ...prev, [name]: value }));
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCargandoLocal(true);
-    setError(null);
+  const crearCuenta = async (regionId: string) => {
+    setCargando(true);
     setErrorRegistro(null);
-
     try {
       const result = await authService.registrarse(
         formData.email,
@@ -129,152 +85,290 @@ export const RegistroForm: React.FC = () => {
         formData.nombre,
         formData.telefono,
         formData.tipoUsuario,
-        formData.regionId,
-        zonaHabitualId || null
+        regionId,
+        null,
       );
-
       if (!result.user) {
-        throw new Error('No pudimos confirmar tu cuenta. Inténtalo de nuevo.');
+        throw new Error('registration-failed');
       }
 
       let perfil: Perfil | null;
       try {
         perfil = await authService.obtenerPerfil(result.user.id);
       } catch {
-        throw new Error('No pudimos cargar tu perfil. Inténtalo de nuevo o contacta a soporte.');
+        throw new Error('profile-unavailable');
       }
-      if (!perfil) {
-        throw new Error('No pudimos encontrar tu perfil. Inténtalo de nuevo o contacta a soporte.');
-      }
+      if (!perfil) throw new Error('profile-not-found');
 
       setPerfil(perfil);
       setUsuario(result.user);
       navigate(rolService.obtenerRutaDashboard(perfil.tipo_usuario || formData.tipoUsuario), { replace: true });
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'No se pudo completar el registro. Inténtalo de nuevo.';
-      setError(message);
-      setErrorRegistro(message);
+    } catch {
+      setErrorRegistro('No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.');
     } finally {
-      setCargandoLocal(false);
+      setCargando(false);
     }
   };
 
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorRegistro(null);
+    setPasoRegion('ubicacion');
+  };
+
+  const usarUbicacion = () => {
+    if (!navigator.geolocation) {
+      setErrorRegistro('No pudimos obtener tu ubicación. Elige tu región de la lista.');
+      setPasoRegion('manual');
+      return;
+    }
+
+    setCargando(true);
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        const regionMasCercana = regiones.reduce<RegionDisponible | null>((cercana, region) => (
+          !cercana || distanciaKm(position.coords.latitude, position.coords.longitude, region)
+            < distanciaKm(position.coords.latitude, position.coords.longitude, cercana)
+            ? region
+            : cercana
+        ), null);
+        setCargando(false);
+        if (!regionMasCercana) {
+          setErrorRegistro('No encontramos regiones operativas. Inténtalo de nuevo más tarde.');
+          setPasoRegion('manual');
+          return;
+        }
+        setRegionCandidataId(regionMasCercana.id);
+        setPasoRegion('confirmacion');
+      },
+      () => {
+        setCargando(false);
+        setErrorRegistro('No pudimos obtener tu ubicación. Elige tu región de la lista.');
+        setPasoRegion('manual');
+      },
+      { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 },
+    );
+  };
+
+  const regionCandidata = regiones.find(region => region.id === regionCandidataId);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-800 flex items-center justify-center p-4">
-      <div className="bg-white rounded-lg shadow-xl p-8 w-full max-w-md">
-        <h1 className="text-3xl font-bold text-center mb-2 text-green-900">Nemi</h1>
-        <p className="text-center text-gray-600 mb-8">Plataforma de Movilidad Rural</p>
+    <main className="min-h-screen bg-green-900 px-4 py-8 sm:py-12">
+      <section className="mx-auto w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl sm:p-8">
+        <h1 className="text-center text-4xl font-bold text-green-950">Nemi</h1>
+        <p className="mb-6 mt-2 text-center text-lg text-gray-700">Crea tu cuenta</p>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {errorRegistro && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-800">{errorRegistro}</div>}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Nombre Completo</label>
-            <input
-              type="text"
-              name="nombre"
-              value={formData.nombre}
-              onChange={handleChange}
-              required
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-              placeholder="Tu nombre"
-            />
+        {errorRegistro && (
+          <div role="alert" className="mb-5 rounded-lg border border-red-300 bg-red-50 p-4 text-lg text-red-900">
+            {errorRegistro}
           </div>
+        )}
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Correo Electrónico</label>
-            <input
-              type="email"
-              name="email"
-              value={formData.email}
-              onChange={handleChange}
-              required
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-              placeholder="tu@correo.com"
-            />
-          </div>
+        {pasoRegion === 'formulario' && (
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div>
+              <label htmlFor="registro-nombre" className="mb-1 block text-lg font-semibold text-gray-900">
+                Nombre completo
+              </label>
+              <input
+                id="registro-nombre"
+                name="nombre"
+                type="text"
+                autoComplete="name"
+                value={formData.nombre}
+                onChange={event => setFormData(current => ({ ...current, nombre: event.target.value }))}
+                required
+                className="w-full rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+              />
+            </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Teléfono (obligatorio)</label>
-            <input
-              type="tel"
-              name="telefono"
-              value={formData.telefono}
-              onChange={handleChange}
-              required
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-              placeholder="+52 ..."
-            />
-          </div>
+            <div>
+              <label htmlFor="registro-email" className="mb-1 block text-lg font-semibold text-gray-900">
+                Correo electrónico
+              </label>
+              <input
+                id="registro-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                value={formData.email}
+                onChange={event => setFormData(current => ({ ...current, email: event.target.value }))}
+                required
+                className="w-full rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+              />
+            </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
-            <input
-              type="password"
-              name="password"
-              value={formData.password}
-              onChange={handleChange}
-              required
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
-              placeholder="••••••••"
-            />
-          </div>
+            <div>
+              <label htmlFor="registro-telefono" className="mb-1 block text-lg font-semibold text-gray-900">
+                Teléfono
+              </label>
+              <input
+                id="registro-telefono"
+                name="telefono"
+                type="tel"
+                autoComplete="tel"
+                value={formData.telefono}
+                onChange={event => setFormData(current => ({ ...current, telefono: event.target.value }))}
+                required
+                className="w-full rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+              />
+            </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">¿Qué eres?</label>
-            <select
-              name="tipoUsuario"
-              value={formData.tipoUsuario}
-              onChange={handleChange}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+            <div>
+              <label htmlFor="registro-password" className="mb-1 block text-lg font-semibold text-gray-900">
+                Contraseña (mínimo 8 caracteres)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="registro-password"
+                  name="password"
+                  type={mostrandoContrasena ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  value={formData.password}
+                  onChange={event => setFormData(current => ({ ...current, password: event.target.value }))}
+                  required
+                  className="min-w-0 flex-1 rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMostrandoContrasena(value => !value)}
+                  className="min-h-12 rounded-lg border border-green-800 px-3 font-semibold text-green-950"
+                  aria-label={mostrandoContrasena ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {mostrandoContrasena ? 'Ocultar' : 'Mostrar'}
+                </button>
+              </div>
+            </div>
+
+            <fieldset>
+              <legend className="mb-2 text-lg font-semibold text-gray-900">¿Qué eres?</legend>
+              <div className="grid grid-cols-2 gap-3">
+                {([
+                  ['pasajero', 'Pasajero'],
+                  ['chofer', 'Chofer'],
+                  ['comercio', 'Comercio'],
+                  ['repartidor', 'Repartidor'],
+                ] as const).map(([role, label]) => (
+                  <button
+                    key={role}
+                    type="button"
+                    aria-pressed={formData.tipoUsuario === role}
+                    onClick={() => setFormData(current => ({ ...current, tipoUsuario: role }))}
+                    className={`min-h-14 rounded-lg border-2 px-3 text-lg font-semibold ${
+                      formData.tipoUsuario === role
+                        ? 'border-green-900 bg-green-100 text-green-950'
+                        : 'border-gray-500 bg-white text-gray-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            <button
+              type="submit"
+              disabled={cargando}
+              className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white hover:bg-green-900 disabled:opacity-60"
             >
-              <option value="pasajero">Pasajero</option>
-              <option value="chofer">Chofer</option>
-              <option value="comercio">Comercio</option>
-              <option value="repartidor">Repartidor</option>
-            </select>
-          </div>
+              Continuar
+            </button>
+          </form>
+        )}
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Región</label>
-            <select
-              name="regionId"
-              value={formData.regionId}
-              required
-              onChange={handleChange}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+        {pasoRegion === 'ubicacion' && (
+          <section aria-labelledby="ubicacion-titulo" className="space-y-5">
+            <h2 id="ubicacion-titulo" className="text-2xl font-bold text-gray-950">Elige tu región</h2>
+            <p className="text-lg text-gray-800">
+              Podemos usar tu ubicación aproximada para mostrarte los mototaxis de tu zona. No guardaremos tu ubicación exacta.
+            </p>
+            <button
+              type="button"
+              onClick={usarUbicacion}
+              disabled={cargando || cargandoRegiones}
+              className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
             >
-              <option value="">Selecciona una región operativa</option>
-              {regiones.map(region => (
-                <option key={region.id} value={region.id}>{region.nombre}, {region.estado}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Zona habitual (opcional)</label>
-            <select
-              value={zonaHabitualId}
-              onChange={event => setZonaHabitualId(event.target.value)}
-              disabled={!zonas.length}
-              className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:border-transparent focus:ring-2 focus:ring-green-500"
+              {cargando ? 'Buscando región...' : 'Usar mi ubicación'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPasoRegion('manual')}
+              className="min-h-14 w-full rounded-lg border-2 border-green-900 px-4 py-3 text-lg font-bold text-green-950"
             >
-              <option value="">Sin zona habitual</option>
-              {zonas.map(zona => <option key={zona.id} value={zona.id}>{zona.nombre}</option>)}
-            </select>
-          </div>
+              Elegir región manualmente
+            </button>
+          </section>
+        )}
 
-          <button
-            type="submit"
-            disabled={cargando || !formData.regionId}
-            className="w-full bg-green-600 text-white py-2 rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50"
-          >
-            {cargando ? 'Creando cuenta...' : 'Registrarse'}
-          </button>
-        </form>
-        <p className="mt-6 text-center text-sm text-gray-600">
-          ¿Ya tienes cuenta? <Link to="/login" className="text-green-800 underline">Iniciar sesión</Link>
+        {pasoRegion === 'confirmacion' && regionCandidata && (
+          <section aria-labelledby="confirmar-region-titulo" className="space-y-5">
+            <h2 id="confirmar-region-titulo" className="text-2xl font-bold text-gray-950">
+              Estás en {regionCandidata.nombre}, ¿correcto?
+            </h2>
+            <p className="text-lg text-gray-800">{regionCandidata.estado}</p>
+            <button
+              type="button"
+              onClick={() => void crearCuenta(regionCandidata.id)}
+              disabled={cargando}
+              className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
+            >
+              {cargando ? 'Creando cuenta...' : 'Sí, es correcto'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPasoRegion('manual')}
+              disabled={cargando}
+              className="min-h-14 w-full rounded-lg border-2 border-green-900 px-4 py-3 text-lg font-bold text-green-950"
+            >
+              Cambiar
+            </button>
+          </section>
+        )}
+
+        {pasoRegion === 'manual' && (
+          <section aria-labelledby="region-manual-titulo" className="space-y-4">
+            <h2 id="region-manual-titulo" className="text-2xl font-bold text-gray-950">Elige tu región</h2>
+            {cargandoRegiones ? (
+              <p role="status" className="text-lg text-gray-800">Cargando regiones...</p>
+            ) : regiones.length ? (
+              <>
+                <div role="group" aria-label="Regiones operativas" className="space-y-2">
+                  {regiones.map(region => (
+                    <button
+                      key={region.id}
+                      type="button"
+                      aria-pressed={regionManualId === region.id}
+                      onClick={() => setRegionManualId(region.id)}
+                      className={`min-h-14 w-full rounded-lg border-2 px-4 py-3 text-left text-lg font-semibold ${
+                        regionManualId === region.id
+                          ? 'border-green-900 bg-green-100 text-green-950'
+                          : 'border-gray-500 bg-white text-gray-900'
+                      }`}
+                    >
+                      {region.nombre}, {region.estado}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={!regionManualId || cargando}
+                  onClick={() => void crearCuenta(regionManualId)}
+                  className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
+                >
+                  {cargando ? 'Creando cuenta...' : 'Continuar con esta región'}
+                </button>
+              </>
+            ) : (
+              <p className="text-lg text-gray-800">No hay regiones operativas disponibles por ahora. Inténtalo más tarde.</p>
+            )}
+          </section>
+        )}
+
+        <p className="mt-6 text-center text-lg text-gray-700">
+          ¿Ya tienes cuenta? <Link to="/login" className="font-semibold text-green-950 underline">Iniciar sesión</Link>
         </p>
-      </div>
-    </div>
+      </section>
+    </main>
   );
 };
