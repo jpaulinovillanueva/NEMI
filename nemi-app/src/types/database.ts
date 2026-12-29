@@ -476,6 +476,19 @@ export interface Zona {
   es_sintetica: boolean;
 }
 
+export interface LugarGuardado {
+  id: string;
+  perfil_id: string;
+  nombre: string;
+  referencia_local: string;
+  lat: number;
+  lng: number;
+  region_id: string | null;
+  zona_id: string | null;
+  creado_en: string;
+  actualizado_en: string;
+}
+
 export interface ConfiguracionRegional {
   id: string;
   region_id: string;
