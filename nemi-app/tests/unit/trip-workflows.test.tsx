@@ -164,10 +164,20 @@ describe('solicitar viaje', () => {
     const user = userEvent.setup();
     renderRequest();
     await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.clear(screen.getByLabelText(/Plazas ocupadas/));
+    await user.type(screen.getByLabelText(/Plazas ocupadas/), '2');
+    await user.clear(screen.getByLabelText(/Bebés sin plaza/));
+    await user.type(screen.getByLabelText(/Bebés sin plaza/), '1');
     await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Centro');
     await user.type(screen.getByLabelText('Referencia Destino'), 'Mercado');
     await user.click(screen.getByRole('button', { name: 'Elegir ubicación Punto de partida' }));
     await user.click(screen.getByRole('button', { name: 'Elegir ubicación Destino' }));
+    const summary = screen.getByRole('region', { name: 'Resumen de precio y pago' });
+    expect(summary).toHaveTextContent('Lo propone el chofer');
+    expect(summary).toHaveTextContent(/Plazas ocupadas2/);
+    expect(summary).toHaveTextContent('1 · no se cobran');
+    expect(summary).toHaveTextContent('Total del viajePor definir');
+    expect(summary).toHaveTextContent('Pagas en efectivo al chofer.');
     await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
 
     expect(await screen.findByText(/Solicitud creada\. El chofer propone el precio por plaza/)).toBeInTheDocument();
@@ -177,11 +187,40 @@ describe('solicitar viaje', () => {
       zonaDestinoId: 'zone-destination',
       origen: { lat: 18.79, lng: -98.91, referencia: 'Centro' },
       destino: { lat: 18.79, lng: -98.91, referencia: 'Mercado' },
-      plazasOcupadas: 1,
-      bebesSinPlaza: 0,
+      plazasOcupadas: 2,
+      bebesSinPlaza: 1,
       idempotencyKey: expect.any(String),
     }));
     expect(useViajeStore.getState().viajeActivo).toEqual(solicitud);
+  });
+
+  it('muestra la oferta completa en grande antes de confirmarla', async () => {
+    viajeServiceMock.crearSolicitud.mockResolvedValue({
+      id: 'request-offer',
+      estado: 'ofertada',
+      precio_por_pasajero_propuesto: 45,
+      tarifa_estimada: 90,
+      plazas_ocupadas: 2,
+      bebes_sin_plaza: 1,
+      zona_origen_id: 'zone-origin',
+      zona_destino_id: 'zone-destination',
+    });
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.clear(screen.getByLabelText('Referencia Punto de partida'));
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Centro');
+    await user.clear(screen.getByLabelText('Referencia Destino'));
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Mercado');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    const offerSummary = screen.getByRole('heading', { name: 'Revisa el precio antes de confirmar' }).parentElement;
+    expect(offerSummary).toHaveTextContent('Precio por plaza$45.00 MXN');
+    expect(offerSummary).toHaveTextContent('Plazas ocupadas2');
+    expect(offerSummary).toHaveTextContent('Bebés sin plaza1 · no se cobran');
+    expect(offerSummary).toHaveTextContent('Total del viaje$90.00 MXN');
+    expect(offerSummary).toHaveTextContent('Pagas en efectivo al chofer.');
+    expect(screen.getByRole('button', { name: 'Confirmar oferta' })).toBeInTheDocument();
   });
 
   it('rellena los puntos del viaje con lugares guardados y permite editar y guardar una referencia', async () => {
@@ -348,6 +387,34 @@ describe('disponibilidad de comercios en mandados', () => {
         referencia: 'Casa, entrada del lado norte',
       },
     }));
+  });
+
+  it('separa precio del servicio y mercancía, mostrando quién paga cada uno', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <MandadoEnProgreso modo="solicitar" />
+      </MemoryRouter>,
+    );
+
+    const summary = await screen.findByRole('region', { name: 'Resumen de precio y pago' });
+    expect(summary).toHaveTextContent('Servicio del mandado');
+    expect(summary).toHaveTextContent('Precio: por proponer');
+    expect(summary).toHaveTextContent('Pagas al chofer en efectivo al entregar.');
+    expect(summary).toHaveTextContent('No aplica: tú ya tienes el encargo.');
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tipo de mandado' }), 'compra_adelanto');
+    await user.type(screen.getByLabelText('Monto estimado de mercancía'), '250');
+    expect(summary).toHaveTextContent('Estimado: $250.00');
+    expect(summary).toHaveTextContent('Tú entregas el efectivo al chofer antes de la compra.');
+
+    await user.click(screen.getByLabelText(/Transferiré directamente al comercio/));
+    expect(summary).toHaveTextContent('Tú pagas la mercancía por transferencia directamente al comercio.');
+    expect(summary).toHaveTextContent('Pagas al chofer en efectivo al entregar.');
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tipo de mandado' }), 'compra_chofer');
+    expect(summary).toHaveTextContent('El chofer adelanta el dinero; tú le pagas el monto confirmado al entregar.');
+    expect(summary).toHaveTextContent('Precio: por proponer');
   });
 });
 

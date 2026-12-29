@@ -389,11 +389,33 @@ export const SolicitarViaje: React.FC = () => {
           <p>{zonaNombre(solicitud.zona_origen_id)} → {zonaNombre(solicitud.zona_destino_id)}</p>
           <p>{solicitud.plazas_ocupadas ?? 0} plazas ocupadas; {solicitud.bebes_sin_plaza} bebés sin plaza</p>
           {solicitud.estado === 'ofertada' && solicitud.precio_por_pasajero_propuesto !== null && (
-            <div className="space-y-2 border-t border-blue-200 pt-3">
-              <p>Oferta del chofer: ${Number(solicitud.precio_por_pasajero_propuesto).toFixed(2)} por plaza</p>
-              <p className="font-bold">
-                Total acordado si confirmas: ${Number(solicitud.tarifa_estimada ?? 0).toFixed(2)} MXN
-              </p>
+            <div className="space-y-4 rounded-lg border-2 border-blue-300 bg-white p-4">
+              <h4 className="text-xl font-bold">Revisa el precio antes de confirmar</h4>
+              <dl className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <dt className="text-sm font-medium text-gray-700">Precio por plaza</dt>
+                  <dd className="text-2xl font-extrabold">
+                    ${Number(solicitud.precio_por_pasajero_propuesto).toFixed(2)} MXN
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-sm font-medium text-gray-700">Plazas ocupadas</dt>
+                  <dd className="text-2xl font-extrabold">{solicitud.plazas_ocupadas ?? plazasOcupadas}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm font-medium text-gray-700">Bebés sin plaza</dt>
+                  <dd className="text-xl font-bold">{solicitud.bebes_sin_plaza} · no se cobran</dd>
+                </div>
+                <div>
+                  <dt className="text-sm font-medium text-gray-700">Total del viaje</dt>
+                  <dd className="text-2xl font-extrabold">
+                    {solicitud.tarifa_estimada === null
+                      ? 'Por confirmar'
+                      : `$${Number(solicitud.tarifa_estimada).toFixed(2)} MXN`}
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-lg font-bold">Pagas en efectivo al chofer.</p>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <button type="button" onClick={() => void handleConfirmarOferta()} disabled={cargando} className="rounded bg-green-800 px-4 py-2 font-semibold text-white disabled:opacity-50">
                   Confirmar oferta
@@ -412,6 +434,43 @@ export const SolicitarViaje: React.FC = () => {
           )}
         </section>
       )}
+
+      <section
+        aria-label="Resumen de precio y pago"
+        className="space-y-3 rounded-lg border-2 border-green-300 bg-green-50 p-4 text-green-950"
+      >
+        <h3 className="text-xl font-bold">Resumen antes de solicitar</h3>
+        <dl className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <dt className="text-sm font-medium">Precio por plaza</dt>
+            <dd className="text-2xl font-extrabold">
+              {solicitud?.precio_por_pasajero_propuesto == null
+                ? 'Lo propone el chofer'
+                : `$${Number(solicitud.precio_por_pasajero_propuesto).toFixed(2)} MXN`}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-sm font-medium">Plazas ocupadas</dt>
+            <dd className="text-2xl font-extrabold">{plazasOcupadas}</dd>
+          </div>
+          <div>
+            <dt className="text-sm font-medium">Bebés sin plaza</dt>
+            <dd className="text-xl font-bold">{bebesSinPlaza} · no se cobran</dd>
+          </div>
+          <div>
+            <dt className="text-sm font-medium">Total del viaje</dt>
+            <dd className="text-2xl font-extrabold">
+              {solicitud?.tarifa_estimada == null
+                ? 'Por definir'
+                : `$${Number(solicitud.tarifa_estimada).toFixed(2)} MXN`}
+            </dd>
+          </div>
+        </dl>
+        <p className="text-lg font-bold">Pagas en efectivo al chofer.</p>
+        <p>
+          El chofer propone el precio; verás el total calculado y podrás aceptarlo o rechazarlo antes de crear el viaje.
+        </p>
+      </section>
 
       {puedeSolicitar && (
         <button

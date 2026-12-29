@@ -425,6 +425,10 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
     const modosCompraDisponibles = Boolean(config?.permitir_compra_adelanto || config?.permitir_compra_chofer);
     const mostrarTransferencia = tipo === 'compra_adelanto'
       && config?.permitir_transferencia_comercio;
+    const montoMercancia = Number(montoEstimado);
+    const montoMercanciaValido = montoEstimado.trim() !== ''
+      && Number.isFinite(montoMercancia)
+      && montoMercancia > 0;
     return (
       <div className="min-h-screen bg-gray-50">
         <NavBar titulo="Solicitar mandado" mostrarRetorno />
@@ -625,14 +629,41 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
             </>
           )}
 
-          <section className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
-            {tipo === 'solo_llevar'
-              ? 'Mercancía: no aplica; tú ya tienes el encargo. Mandado: pagarás al chofer al entregar; precio por confirmar.'
-              : metodoMercancia === 'chofer_pone'
-                ? 'Mercancía: el chofer adelanta el monto confirmado. Mandado: lo pagas por separado al entregar; precio por confirmar.'
-                : metodoMercancia === 'transferencia_comercio'
-                  ? 'Mercancía: la pagas tú por transferencia al comercio. Mandado: lo pagas al chofer al entregar; precio por confirmar.'
-                  : 'Mercancía: entregarás el efectivo al chofer antes de la compra. Mandado: lo pagas por separado al entregar; precio por confirmar.'}
+          <section
+            aria-label="Resumen de precio y pago"
+            className="space-y-4 rounded-lg border-2 border-blue-300 bg-blue-50 p-4 text-blue-950"
+          >
+            <h2 className="text-xl font-bold">Resumen antes de solicitar</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-lg bg-white p-3">
+                <h3 className="font-semibold">Servicio del mandado</h3>
+                <p className="text-2xl font-extrabold">Precio: por proponer</p>
+                <p>El chofer propone el precio y tú lo confirmas antes de iniciar.</p>
+                <p className="mt-2 text-lg font-bold">Pagas al chofer en efectivo al entregar.</p>
+              </div>
+              <div className="rounded-lg bg-white p-3">
+                <h3 className="font-semibold">Dinero de la mercancía · separado</h3>
+                {tipo === 'solo_llevar' ? (
+                  <p className="text-lg font-semibold">No aplica: tú ya tienes el encargo.</p>
+                ) : (
+                  <>
+                    <p className="text-2xl font-extrabold">
+                      Estimado: {montoMercanciaValido ? formatoPrecio(montoMercancia) : 'Por definir'}
+                    </p>
+                    <p>
+                      {metodoMercancia === 'chofer_pone'
+                        ? 'El chofer adelanta el dinero; tú le pagas el monto confirmado al entregar.'
+                        : metodoMercancia === 'transferencia_comercio'
+                          ? 'Tú pagas la mercancía por transferencia directamente al comercio.'
+                          : 'Tú entregas el efectivo al chofer antes de la compra.'}
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+            <p className="font-semibold">
+              El precio del servicio y el dinero de la mercancía son pagos distintos; no se suman aquí.
+            </p>
           </section>
           {error && <p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
           {lugaresGuardados.error && (
