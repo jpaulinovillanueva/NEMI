@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../src/stores';
 
-const { hooksMock, supabaseMock, viajeServiceMock } = vi.hoisted(() => ({
+const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock } = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -15,15 +15,19 @@ const { hooksMock, supabaseMock, viajeServiceMock } = vi.hoisted(() => ({
   },
   viajeServiceMock: {
     obtenerSolicitudesPendientes: vi.fn(),
+    obtenerRangoPrecio: vi.fn(),
     proponerPrecio: vi.fn(),
   },
+  comisionServiceMock: { obtenerResumen: vi.fn() },
 }));
 
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
+vi.mock('../../src/services/comision', () => ({ comisionService: comisionServiceMock }));
 
 import { SolicitudesDisponibles } from '../../src/components/chofer/SolicitudesDisponibles';
+import { RegistroVehiculo } from '../../src/components/chofer/RegistroVehiculo';
 import { SeleccionVehiculo } from '../../src/components/chofer/SeleccionVehiculo';
 import { TurnoChofer } from '../../src/components/chofer/TurnoChofer';
 import { CalificarPasajero } from '../../src/components/chofer/CalificarPasajero';
@@ -44,6 +48,8 @@ const request = {
   destino_lng: -98.91,
   destino_referencia: 'Clínica',
   distancia_estimada: 3.2,
+  zona_origen_id: 'zone-origin',
+  zona_destino_id: 'zone-destination',
   plazas_ocupadas: 1,
   bebes_sin_plaza: 0,
 };
@@ -91,7 +97,30 @@ beforeEach(() => {
   });
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'driver-1' } });
   viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([]);
+  viajeServiceMock.obtenerRangoPrecio.mockResolvedValue({
+    cantidad_observaciones: 0,
+    mediana: null,
+    minimo: null,
+    maximo: null,
+    ultima_observacion: null,
+    estado_rango: 'DATOS_INSUFICIENTES',
+  });
   viajeServiceMock.proponerPrecio.mockResolvedValue(request);
+  comisionServiceMock.obtenerResumen.mockResolvedValue({
+    responsable_tipo: 'chofer',
+    responsable_id: 'driver-role-1',
+    saldo_simulado: 0,
+    saldo_pendiente: 0,
+    proximo_vencimiento: null,
+    cuota_viaje: 1,
+    cuota_mandado: 1,
+    cuota_pedido: 2,
+    tope_deuda: 50,
+    cobro_habilitado: false,
+    simulacion_activa: true,
+    configuracion_disponible: true,
+  });
+  useAuthStore.getState().setRegionId('region-jona');
 });
 
 describe('SolicitudesDisponibles', () => {
@@ -99,27 +128,42 @@ describe('SolicitudesDisponibles', () => {
     renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
 
     expect(await screen.findByRole('heading', { name: 'Sin solicitudes' })).toBeInTheDocument();
-    expect(screen.getByText(/La tarifa la propones por plaza/)).toBeInTheDocument();
+    expect(screen.getByText(/El precio lo propones por plaza/)).toBeInTheDocument();
+    expect(screen.getByText(/Cuota Nemi de este viaje/)).toBeInTheDocument();
     expect(viajeServiceMock.obtenerSolicitudesPendientes).toHaveBeenCalledWith('region-jona');
   });
 
-  it('permite proponer un precio por plaza cuando el chofer tiene turno activo', async () => {
+  it('muestra la mediana como sugerencia editable y propone el total por plazas ocupadas', async () => {
     viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([request]);
+    viajeServiceMock.obtenerRangoPrecio.mockResolvedValue({
+      cantidad_observaciones: 12,
+      mediana: 42,
+      minimo: 30,
+      maximo: 60,
+      ultima_observacion: '2026-11-30T12:00:00Z',
+      estado_rango: 'RANGO_PRELIMINAR',
+    });
     queuePostgrestResponses(supabaseMock, [
       ok({ id: 'driver-role-1' }),
-      ok({ id: 'shift-1' }),
+      ok({ id: 'shift-1', vehiculo_id: 'vehicle-1' }),
+      ok({ tipo: 'mototaxi' }),
     ]);
     const user = userEvent.setup();
     renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
 
     expect(await screen.findByText('Centro')).toBeInTheDocument();
     expect(screen.getByText('Distancia estimada: 3.2 km')).toBeInTheDocument();
-    await user.type(screen.getByLabelText('Tu precio por pasajero (MXN)'), '42');
+    expect(await screen.findByText(/mediana de 12 viajes pagados/)).toBeInTheDocument();
+    const priceInput = screen.getByLabelText('Tu precio por pasajero (MXN)');
+    expect(priceInput).toHaveValue(42);
+    await user.clear(priceInput);
+    await user.type(priceInput, '45');
+    expect(screen.getByText(/Total propuesto:/)).toHaveTextContent('45');
     await user.click(screen.getByRole('button', { name: 'Proponer precio por plaza' }));
 
     expect(await screen.findByText('Oferta enviada al pasajero. El viaje solo se crea cuando confirme.'))
       .toBeInTheDocument();
-    expect(viajeServiceMock.proponerPrecio).toHaveBeenCalledWith(request.id, 'shift-1', 42, false);
+    expect(viajeServiceMock.proponerPrecio).toHaveBeenCalledWith(request.id, 'shift-1', 45, false);
   });
 
   it('expone un error claro cuando el chofer no tiene turno activo', async () => {
@@ -137,6 +181,22 @@ describe('SolicitudesDisponibles', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No tienes un turno activo. Inicia turno antes de ofertar.');
     expect(viajeServiceMock.proponerPrecio).not.toHaveBeenCalled();
     logError.mockRestore();
+  });
+});
+
+describe('capacidad regional del vehículo', () => {
+  it('ofrece solo las capacidades configuradas para la región y el tipo', async () => {
+    queuePostgrestResponses(supabaseMock, [
+      ok({ max_pasajeros_cobrables: 6 }),
+      ok({ capacidad_minima_plazas: 2, capacidad_maxima_plazas: 3 }),
+    ]);
+    renderAt('/chofer/registro-vehiculo', <RegistroVehiculo />);
+
+    expect(await screen.findByText('Rango permitido: 2-3 plazas')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '2' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '3' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '4' })).not.toBeInTheDocument();
   });
 });
 

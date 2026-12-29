@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { comercioService } from '../../services/comercio';
+import { comisionService, type ResumenComision } from '../../services/comision';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
 import type { Pedido } from '../../types/database';
@@ -13,6 +14,7 @@ export const ComercialoDashboard: React.FC = () => {
   const perfil = useAuthStore(state => state.perfil);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [pedidoActivo, setPedidoActivo] = useState<Pedido | null>(null);
+  const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,12 +29,13 @@ export const ComercialoDashboard: React.FC = () => {
       if (!comercio) throw new Error('No hay un comercio vinculado a esta cuenta.');
       const todosLosPedidos = await comercioService.obtenerPedidosComercio(comercio.id);
       setPedidos(todosLosPedidos.slice(0, 20));
+      setResumenComision(await comisionService.obtenerResumen());
       setPedidoActivo(todosLosPedidos.find(pedido =>
         ['confirmado', 'preparando', 'listo', 'asignado', 'recogido', 'en_camino'].includes(pedido.estado),
       ) ?? null);
     } catch (err) {
       console.error('Error cargando pedidos:', err);
-      setError('Error al cargar pedidos');
+      setError('No se pudo cargar el panel del comercio. Intenta de nuevo.');
     } finally {
       setCargando(false);
     }
@@ -64,6 +67,31 @@ export const ComercialoDashboard: React.FC = () => {
             🚚 Repartidores
           </button>
         </div>
+
+        {resumenComision && (
+          <section aria-label="Saldo de comisión" className="grid gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 sm:grid-cols-3">
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Saldo simulado</p>
+              <p className="text-xl font-bold text-emerald-950">
+                {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(resumenComision.saldo_simulado)}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Saldo pendiente</p>
+              <p className="text-xl font-bold text-emerald-950">
+                {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(resumenComision.saldo_pendiente)}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Próximo vencimiento</p>
+              <p className="text-base font-semibold text-emerald-950">
+                {resumenComision.proximo_vencimiento
+                  ? new Date(resumenComision.proximo_vencimiento).toLocaleDateString('es-MX')
+                  : 'Sin pagos pendientes'}
+              </p>
+            </div>
+          </section>
+        )}
 
         {/* Pedido activo */}
         {pedidoActivo && (

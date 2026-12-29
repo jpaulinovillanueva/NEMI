@@ -6,8 +6,8 @@ import 'leaflet/dist/leaflet.css';
 
 interface MapaConPinProps {
   onUbicacionSeleccionada: (lat: number, lng: number) => void;
-  lat?: number;
-  lng?: number;
+  lat: number;
+  lng: number;
   referencia: string;
   onReferenciaChange: (referencia: string) => void;
   titulo: string;
@@ -32,15 +32,15 @@ const MapClickHandler: React.FC<{ onUbicacionSeleccionada: (lat: number, lng: nu
 
 const MapPinSelector: React.FC<MapaConPinProps> = ({
   onUbicacionSeleccionada,
-  lat = 18.7881,
-  lng = -98.9032,
+  lat,
+  lng,
   referencia,
   onReferenciaChange,
   titulo,
 }) => {
   const { ubicacion: ubicacionActual } = useGeolocalizacion();
   const [pinSeleccionado, setPinSeleccionado] = useState<{ lat: number; lng: number } | null>(
-    lat && lng ? { lat, lng } : null
+    Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null
   );
 
   const handleMapClick = useCallback((newLat: number, newLng: number) => {

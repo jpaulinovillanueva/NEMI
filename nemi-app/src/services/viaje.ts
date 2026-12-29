@@ -20,6 +20,29 @@ export interface CoincidenciaZona {
   coincidencia: 'zona' | 'alias';
 }
 
+export interface RangoPrecio {
+  cantidad_observaciones: number;
+  mediana: number | null;
+  minimo: number | null;
+  maximo: number | null;
+  ultima_observacion: string | null;
+  estado_rango: 'DATOS_INSUFICIENTES' | 'RANGO_PRELIMINAR' | 'RANGO_ORIENTATIVO' | 'RANGO_CON_MAYOR_ESTABILIDAD';
+}
+
+interface RangoPrecioRaw extends Omit<RangoPrecio, 'cantidad_observaciones' | 'mediana' | 'minimo' | 'maximo'> {
+  cantidad_observaciones: number | string;
+  mediana: number | string | null;
+  minimo: number | string | null;
+  maximo: number | string | null;
+}
+
+function parseOptionalPrice(value: number | string | null, field: string): number | null {
+  if (value === null) return null;
+  const price = Number(value);
+  if (!Number.isFinite(price)) throw new Error(`El rango de precio contiene un valor inválido: ${field}`);
+  return price;
+}
+
 const TRANSICIONES_VIAJE: Record<Viaje['estado'], readonly Viaje['estado'][]> = {
   pendiente: ['asignado', 'cancelado'],
   asignado: ['en_camino', 'cancelado'],
@@ -171,6 +194,39 @@ export const viajeService = {
 
     if (error) throw error;
     return data ?? [];
+  },
+
+  async obtenerRangoPrecio(
+    zonaOrigenId: string,
+    zonaDestinoId: string | null,
+    tipoVehiculo: string,
+  ): Promise<RangoPrecio> {
+    const { data, error } = await supabase.rpc('obtener_rango_precio', {
+      p_zona_origen_id: zonaOrigenId,
+      p_zona_destino_id: zonaDestinoId,
+      p_tipo_vehiculo: tipoVehiculo,
+    });
+    if (error) throw error;
+    const row = (Array.isArray(data) ? data[0] : data) as RangoPrecioRaw | null;
+    if (!row) throw new Error('No se recibió el rango de precio de la ruta');
+    const count = Number(row.cantidad_observaciones);
+    if (!Number.isInteger(count) || count < 0) throw new Error('El rango de precio contiene un conteo inválido');
+    if (![
+      'DATOS_INSUFICIENTES',
+      'RANGO_PRELIMINAR',
+      'RANGO_ORIENTATIVO',
+      'RANGO_CON_MAYOR_ESTABILIDAD',
+    ].includes(row.estado_rango)) {
+      throw new Error('El rango de precio contiene un estado inválido');
+    }
+
+    return {
+      ...row,
+      cantidad_observaciones: count,
+      mediana: parseOptionalPrice(row.mediana, 'mediana'),
+      minimo: parseOptionalPrice(row.minimo, 'minimo'),
+      maximo: parseOptionalPrice(row.maximo, 'maximo'),
+    };
   },
 
   async actualizarEstadoViaje(viajeId: string, nuevoEstado: Viaje['estado']) {

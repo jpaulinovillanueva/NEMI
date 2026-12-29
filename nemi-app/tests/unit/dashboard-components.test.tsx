@@ -98,6 +98,23 @@ beforeEach(() => {
   queryData.single.choferes = { id: 'driver-role-1' };
   queryData.single.comercios = { id: 'commerce-role-1' };
   queryData.single.repartidores = { id: 'courier-role-1' };
+  supabaseMock.rpc.mockResolvedValue({
+    data: [{
+      responsable_tipo: 'comercio',
+      responsable_id: 'commerce-role-1',
+      saldo_simulado: 0,
+      saldo_pendiente: 0,
+      proximo_vencimiento: null,
+      cuota_viaje: 1,
+      cuota_mandado: 1,
+      cuota_pedido: 2,
+      tope_deuda: 50,
+      cobro_habilitado: false,
+      simulacion_activa: true,
+      configuracion_disponible: true,
+    }],
+    error: null,
+  });
   supabaseMock.from.mockImplementation((table: string) => {
     const builder = {
       select: vi.fn().mockReturnThis(),
@@ -190,6 +207,7 @@ describe('dashboards por rol', () => {
     renderDashboard(<ComercialoDashboard />);
 
     expect(await screen.findByText(/Pedido en progreso/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Saldo de comisión')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Ver detalles' }));
     expect(screen.getByTestId('path')).toHaveTextContent('/comercio/pedido/order-active');
   });

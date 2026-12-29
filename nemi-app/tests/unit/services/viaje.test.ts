@@ -141,6 +141,36 @@ describe('viajeService', () => {
     await expect(viajeService.obtenerSolicitudesPendientes('region-jona')).rejects.toThrow('query denied');
   });
 
+  it('consulta el rango aprendido por ruta y convierte los valores numéricos de la RPC', async () => {
+    supabaseMock.rpc.mockResolvedValue(ok([{
+      cantidad_observaciones: '12',
+      mediana: '42.50',
+      minimo: '30.00',
+      maximo: '60.00',
+      ultima_observacion: '2026-11-30T12:00:00Z',
+      estado_rango: 'RANGO_PRELIMINAR',
+    }]));
+
+    await expect(viajeService.obtenerRangoPrecio('zone-origin', 'zone-destination', 'mototaxi'))
+      .resolves.toEqual({
+        cantidad_observaciones: 12,
+        mediana: 42.5,
+        minimo: 30,
+        maximo: 60,
+        ultima_observacion: '2026-11-30T12:00:00Z',
+        estado_rango: 'RANGO_PRELIMINAR',
+      });
+    expect(supabaseMock.rpc).toHaveBeenCalledWith('obtener_rango_precio', {
+      p_zona_origen_id: 'zone-origin',
+      p_zona_destino_id: 'zone-destination',
+      p_tipo_vehiculo: 'mototaxi',
+    });
+
+    supabaseMock.rpc.mockResolvedValue(failed('range denied', '42501'));
+    await expect(viajeService.obtenerRangoPrecio('zone-origin', null, 'mototaxi'))
+      .rejects.toThrow('range denied');
+  });
+
   it('permite solo transiciones de viaje válidas y delega el cambio en la RPC transaccional', async () => {
     queuePostgrestResponses(supabaseMock, [ok({ estado: 'asignado' })]);
     supabaseMock.rpc.mockResolvedValueOnce(ok({ id: 'ride-1', estado: 'en_camino' }));

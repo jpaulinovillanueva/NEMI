@@ -6,7 +6,11 @@ import { useViajeStore, useAuthStore } from '../../stores';
 import type { SolicitudViaje, Viaje, Zona } from '../../types/database';
 import MapPinSelector from '../common/MapPinSelector';
 
-const initialPoint = { lat: 18.7881, lng: -98.9032, referencia: '' };
+interface PuntoMapa {
+  lat: number;
+  lng: number;
+  referencia: string;
+}
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
@@ -18,10 +22,11 @@ export const SolicitarViaje: React.FC = () => {
   const setViajeActivo = useViajeStore(state => state.setViajeActivo);
   const [zonas, setZonas] = useState<Zona[]>([]);
   const [maxPasajeros, setMaxPasajeros] = useState<number | null>(null);
+  const [centroRegional, setCentroRegional] = useState<{ lat: number; lng: number } | null>(null);
   const [zonaOrigenId, setZonaOrigenId] = useState('');
   const [zonaDestinoId, setZonaDestinoId] = useState('');
-  const [origen, setOrigen] = useState(initialPoint);
-  const [destino, setDestino] = useState({ ...initialPoint, lat: 18.7891, lng: -98.9042 });
+  const [origen, setOrigen] = useState<PuntoMapa | null>(null);
+  const [destino, setDestino] = useState<PuntoMapa | null>(null);
   const [plazasOcupadas, setPlazasOcupadas] = useState(1);
   const [bebesSinPlaza, setBebesSinPlaza] = useState(0);
   const [nombreZonaPropuesta, setNombreZonaPropuesta] = useState('');
@@ -34,18 +39,36 @@ export const SolicitarViaje: React.FC = () => {
   const cargarCatalogo = useCallback(async () => {
     if (!regionId) return;
     try {
-      const [{ data: config, error: configError }, zonasRegion] = await Promise.all([
+      const [
+        { data: config, error: configError },
+        { data: region, error: regionError },
+        zonasRegion,
+      ] = await Promise.all([
         supabase
           .from('configuracion_regional')
           .select('max_pasajeros_cobrables')
           .eq('region_id', regionId)
           .single(),
+        supabase
+          .from('regiones')
+          .select('lat_centro, lng_centro')
+          .eq('id', regionId)
+          .eq('activo', true)
+          .single(),
         viajeService.obtenerZonas(regionId),
       ]);
       if (configError) throw configError;
+      if (regionError) throw regionError;
       if (!config?.max_pasajeros_cobrables) {
         throw new Error('La región no tiene un límite de plazas configurado');
       }
+      const center = { lat: Number(region?.lat_centro), lng: Number(region?.lng_centro) };
+      if (!Number.isFinite(center.lat) || !Number.isFinite(center.lng)) {
+        throw new Error('La región no tiene un centro de mapa válido.');
+      }
+      setCentroRegional(center);
+      setOrigen({ ...center, referencia: '' });
+      setDestino({ ...center, referencia: '' });
       setMaxPasajeros(config.max_pasajeros_cobrables);
       setZonas(zonasRegion);
       setZonaOrigenId(current => current || zonasRegion[0]?.id || '');
@@ -86,6 +109,10 @@ export const SolicitarViaje: React.FC = () => {
       setError('Selecciona las zonas de origen y destino');
       return;
     }
+    if (!origen || !destino) {
+      setError('No se pudo cargar el centro del mapa de tu región.');
+      return;
+    }
     if (!origen.referencia.trim() || !destino.referencia.trim()) {
       setError('Las referencias locales son obligatorias');
       return;
@@ -117,7 +144,7 @@ export const SolicitarViaje: React.FC = () => {
       setSolicitud(created);
       setViajeConfirmado(null);
       setViajeActivo(created);
-      setMensaje('Solicitud creada. No hay un precio final hasta que confirmes una oferta del chofer.');
+      setMensaje('Solicitud creada. El chofer propone el precio por plaza y tú confirmas el total antes de crear el viaje.');
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -188,7 +215,7 @@ export const SolicitarViaje: React.FC = () => {
       <div>
         <h2 className="text-2xl font-bold text-green-900 mb-2">Solicitar viaje</h2>
         <p className="text-sm text-gray-600">
-          El precio lo propone el chofer por plaza y solo se fija cuando confirmas su oferta. Los bebés sin plaza no se cobran.
+          El precio es por plaza y lo propone el chofer. El total se calcula con tus plazas ocupadas; los bebés sin plaza no se cobran. Confirmas el total antes de crear el viaje.
         </p>
       </div>
 
@@ -220,23 +247,31 @@ export const SolicitarViaje: React.FC = () => {
         </section>
       )}
 
-      <MapPinSelector
-        titulo="Punto de partida"
-        lat={origen.lat}
-        lng={origen.lng}
-        referencia={origen.referencia}
-        onReferenciaChange={referencia => setOrigen(current => ({ ...current, referencia }))}
-        onUbicacionSeleccionada={(lat, lng) => setOrigen(current => ({ ...current, lat, lng }))}
-      />
+      {centroRegional && origen && destino ? (
+        <>
+          <MapPinSelector
+            titulo="Punto de partida"
+            lat={origen.lat}
+            lng={origen.lng}
+            referencia={origen.referencia}
+            onReferenciaChange={referencia => setOrigen(current => current ? { ...current, referencia } : current)}
+            onUbicacionSeleccionada={(lat, lng) => setOrigen(current => current ? { ...current, lat, lng } : current)}
+          />
 
-      <MapPinSelector
-        titulo="Destino"
-        lat={destino.lat}
-        lng={destino.lng}
-        referencia={destino.referencia}
-        onReferenciaChange={referencia => setDestino(current => ({ ...current, referencia }))}
-        onUbicacionSeleccionada={(lat, lng) => setDestino(current => ({ ...current, lat, lng }))}
-      />
+          <MapPinSelector
+            titulo="Destino"
+            lat={destino.lat}
+            lng={destino.lng}
+            referencia={destino.referencia}
+            onReferenciaChange={referencia => setDestino(current => current ? { ...current, referencia } : current)}
+            onUbicacionSeleccionada={(lat, lng) => setDestino(current => current ? { ...current, lat, lng } : current)}
+          />
+        </>
+      ) : (
+        <p role="status" className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+          Cargando el centro del mapa de tu región...
+        </p>
+      )}
 
       <section className="grid gap-4 rounded-lg bg-white p-4 shadow-sm sm:grid-cols-2">
         <label className="text-sm font-medium text-gray-700">
@@ -320,7 +355,7 @@ export const SolicitarViaje: React.FC = () => {
         <button
           type="button"
           onClick={() => void handleSolicitar()}
-          disabled={cargando || !usuario || !regionId || !maxPasajeros || zonas.length === 0}
+          disabled={cargando || !usuario || !regionId || !maxPasajeros || !centroRegional || zonas.length === 0}
           className="w-full rounded-lg bg-green-700 py-3 font-semibold text-white hover:bg-green-800 disabled:opacity-50"
         >
           {cargando ? 'Procesando...' : solicitud ? 'Solicitar otro viaje' : 'Solicitar viaje'}

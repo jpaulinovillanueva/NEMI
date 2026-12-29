@@ -3,9 +3,34 @@ import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { viajeService } from '../../services/viaje';
+import { comisionService, type ResumenComision } from '../../services/comision';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState } from '../common/States';
 import type { SolicitudViaje } from '../../types/database';
+import type { RangoPrecio } from '../../services/viaje';
+
+interface RangoSolicitud {
+  rango: RangoPrecio | null;
+  error: string | null;
+}
+
+function formatoPrecio(amount: number): string {
+  return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(amount);
+}
+
+function mensajeCuota(resumen: ResumenComision): string {
+  if (!resumen.configuracion_disponible) {
+    return 'No hay una regla de comisión configurada para esta región; no se cobra ninguna cuota.';
+  }
+  const cuota = formatoPrecio(resumen.cuota_viaje);
+  if (!resumen.cobro_habilitado) {
+    return `Cuota Nemi de este viaje: ${cuota}; se muestra como simulación porque el cobro real está apagado.`;
+  }
+  if (resumen.simulacion_activa) {
+    return `Cuota Nemi de este viaje: ${cuota} (simulada y gratis durante el lanzamiento).`;
+  }
+  return `Cuota Nemi de este viaje: ${cuota}; se acumula a tu saldo.`;
+}
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
@@ -16,6 +41,11 @@ export const SolicitudesDisponibles: React.FC = () => {
   const perfil = useAuthStore(state => state.perfil);
   const [solicitudes, setSolicitudes] = useState<SolicitudViaje[]>([]);
   const [precios, setPrecios] = useState<Record<string, string>>({});
+  const [rangos, setRangos] = useState<Record<string, RangoSolicitud>>({});
+  const [tipoVehiculoActivo, setTipoVehiculoActivo] = useState<string | null>(null);
+  const [choferId, setChoferId] = useState<string | null>(null);
+  const [turnoActivoId, setTurnoActivoId] = useState<string | null>(null);
+  const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [guardarComoHabitual, setGuardarComoHabitual] = useState<Record<string, boolean>>({});
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -33,8 +63,78 @@ export const SolicitudesDisponibles: React.FC = () => {
 
     try {
       setError(null);
+      setResumenComision(await comisionService.obtenerResumen());
       const disponibles = await viajeService.obtenerSolicitudesPendientes(perfil.region_id);
       setSolicitudes(disponibles);
+
+      if (disponibles.length === 0) {
+        setRangos({});
+        setTipoVehiculoActivo(null);
+        setChoferId(null);
+        setTurnoActivoId(null);
+        return;
+      }
+
+      const { data: chofer, error: driverError } = await supabase
+        .from('choferes')
+        .select('id')
+        .eq('perfil_id', usuario.id)
+        .maybeSingle();
+      if (driverError) throw driverError;
+      if (!chofer) throw new Error('No hay un perfil de chofer vinculado a esta cuenta.');
+      setChoferId(chofer.id);
+
+      const { data: turno, error: shiftError } = await supabase
+        .from('turnos_chofer')
+        .select('id, vehiculo_id')
+        .eq('chofer_id', chofer.id)
+        .eq('estado', 'activo')
+        .maybeSingle();
+      if (shiftError) throw shiftError;
+      if (!turno) {
+        setTipoVehiculoActivo(null);
+        setTurnoActivoId(null);
+        setRangos({});
+        return;
+      }
+      setTurnoActivoId(turno.id);
+
+      const { data: vehiculo, error: vehicleError } = await supabase
+        .from('vehiculos')
+        .select('tipo')
+        .eq('id', turno.vehiculo_id)
+        .single();
+      if (vehicleError) throw vehicleError;
+      if (!vehiculo?.tipo) throw new Error('No se pudo identificar el vehículo de tu turno activo.');
+      setTipoVehiculoActivo(vehiculo.tipo);
+
+      const results = await Promise.all(disponibles.map(async solicitud => {
+        if (!solicitud.zona_origen_id) {
+          return [solicitud.id, { rango: null, error: 'Esta solicitud no tiene una zona de origen.' }] as const;
+        }
+        try {
+          const rango = await viajeService.obtenerRangoPrecio(
+            solicitud.zona_origen_id,
+            solicitud.zona_destino_id,
+            vehiculo.tipo,
+          );
+          return [solicitud.id, { rango, error: null }] as const;
+        } catch (caught) {
+          console.error('Error cargando rango de precio:', caught);
+          return [solicitud.id, { rango: null, error: getErrorMessage(caught) }] as const;
+        }
+      }));
+      const rangosPorId = Object.fromEntries(results);
+      setRangos(rangosPorId);
+      setPrecios(current => {
+        const next = { ...current };
+        for (const [solicitudId, result] of results) {
+          if (!(solicitudId in next) && result.rango?.mediana !== null && result.rango?.mediana !== undefined) {
+            next[solicitudId] = result.rango.mediana.toFixed(2);
+          }
+        }
+        return next;
+      });
     } catch (caught) {
       console.error('Error cargando solicitudes:', caught);
       setError(getErrorMessage(caught));
@@ -61,6 +161,14 @@ export const SolicitudesDisponibles: React.FC = () => {
       setError('Se requiere sesión y conexión para proponer un precio.');
       return;
     }
+    if (!choferId) {
+      setError('No hay un perfil de chofer vinculado a esta cuenta.');
+      return;
+    }
+    if (!turnoActivoId) {
+      setError('No tienes un turno activo. Inicia turno antes de ofertar.');
+      return;
+    }
     const precio = Number(precios[solicitudId]);
     if (!Number.isFinite(precio) || precio <= 0) {
       setError('Ingresa un precio por plaza mayor que cero.');
@@ -71,25 +179,9 @@ export const SolicitudesDisponibles: React.FC = () => {
     setError(null);
     setMensaje(null);
     try {
-      const { data: chofer, error: driverError } = await supabase
-        .from('choferes')
-        .select('id')
-        .eq('perfil_id', usuario.id)
-        .single();
-      if (driverError) throw driverError;
-
-      const { data: turno, error: shiftError } = await supabase
-        .from('turnos_chofer')
-        .select('id')
-        .eq('chofer_id', chofer.id)
-        .eq('estado', 'activo')
-        .maybeSingle();
-      if (shiftError) throw shiftError;
-      if (!turno) throw new Error('No tienes un turno activo. Inicia turno antes de ofertar.');
-
       await viajeService.proponerPrecio(
         solicitudId,
-        turno.id,
+        turnoActivoId,
         precio,
         guardarComoHabitual[solicitudId] ?? false,
       );
@@ -110,8 +202,13 @@ export const SolicitudesDisponibles: React.FC = () => {
       <NavBar titulo="Solicitudes disponibles" mostrarRetorno={true} />
       <div className="mx-auto max-w-2xl space-y-4 p-4">
         <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-          La tarifa la propones por plaza. No se aplica comisión ni precio automático; el pasajero confirma antes de crear el viaje.
+          El precio lo propones por plaza y tú puedes cambiar la sugerencia. El pasajero confirma el total antes de crear el viaje; la cuota Nemi no se suma a su tarifa.
         </p>
+        {resumenComision && (
+          <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+            {mensajeCuota(resumenComision)}
+          </p>
+        )}
         {error && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
         {mensaje && <p role="status" className="rounded-lg bg-green-50 p-3 text-green-900">{mensaje}</p>}
         {!online && (
@@ -124,8 +221,11 @@ export const SolicitudesDisponibles: React.FC = () => {
           <EmptyState titulo="Sin solicitudes" mensaje="No hay solicitudes disponibles en tu región en este momento." />
         ) : (
           <div className="space-y-3">
-            {solicitudes.map(solicitud => (
-              <article key={solicitud.id} className="space-y-4 rounded-lg border-l-4 border-amber-500 bg-white p-4 shadow-md">
+            {solicitudes.map(solicitud => {
+              const resultadoRango = rangos[solicitud.id];
+              const rango = resultadoRango?.rango;
+              return (
+                <article key={solicitud.id} className="space-y-4 rounded-lg border-l-4 border-amber-500 bg-white p-4 shadow-md">
                 <h3 className="font-bold text-lg text-gray-800">Nueva solicitud</h3>
                 <div className="space-y-2">
                   <div>
@@ -144,6 +244,20 @@ export const SolicitudesDisponibles: React.FC = () => {
                   </p>
                 </div>
 
+                <div className="rounded bg-blue-50 p-3 text-sm text-blue-900">
+                  {!tipoVehiculoActivo
+                    ? 'Inicia un turno con un vehículo seleccionado para consultar el precio habitual de la ruta.'
+                    : !solicitud.zona_origen_id
+                      ? 'Ruta nueva: propón el precio que ya se cobra en la zona. Nemi está aprendiendo esta ruta.'
+                      : !resultadoRango
+                        ? 'Consultando el precio habitual de esta ruta...'
+                        : resultadoRango.error
+                          ? `No se pudo consultar la sugerencia: ${resultadoRango.error}`
+                          : rango && rango.mediana !== null
+                            ? `Precio habitual de esta ruta: ${formatoPrecio(rango.mediana)} por plaza (mediana de ${rango.cantidad_observaciones} viajes pagados; rango ${formatoPrecio(rango.minimo ?? 0)}-${formatoPrecio(rango.maximo ?? 0)}). Es una sugerencia, no un precio obligatorio.`
+                            : `Ruta nueva: propón el precio que ya se cobra en la zona. Nemi está aprendiendo esta ruta (${rango?.cantidad_observaciones ?? 0} de 10 viajes pagados).`}
+                </div>
+
                 <div className="space-y-3 border-t border-gray-200 pt-3">
                   <label className="block text-sm font-medium text-gray-700">
                     Tu precio por pasajero (MXN)
@@ -157,6 +271,12 @@ export const SolicitudesDisponibles: React.FC = () => {
                       disabled={!online || ofertandoId === solicitud.id}
                     />
                   </label>
+                  {Number.isFinite(Number(precios[solicitud.id])) && Number(precios[solicitud.id]) > 0 && (
+                    <p className="text-sm font-semibold text-gray-800">
+                      Total propuesto: {formatoPrecio(Number(precios[solicitud.id]) * (solicitud.plazas_ocupadas ?? 0))}
+                      {' '}({solicitud.plazas_ocupadas ?? 0} plazas; bebés sin plaza no se cobran)
+                    </p>
+                  )}
                   <label className="flex items-center gap-2 text-sm text-gray-700">
                     <input
                       type="checkbox"
@@ -178,8 +298,9 @@ export const SolicitudesDisponibles: React.FC = () => {
                     {ofertandoId === solicitud.id ? 'Enviando oferta...' : 'Proponer precio por plaza'}
                   </button>
                 </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         )}
       </div>

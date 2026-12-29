@@ -44,6 +44,8 @@ describe('MapPinSelector', () => {
     render(
       <MapPinSelector
         titulo="Punto de partida"
+        lat={18.7881}
+        lng={-98.9032}
         referencia=""
         onReferenciaChange={onReference}
         onUbicacionSeleccionada={onLocation}

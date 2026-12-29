@@ -25,11 +25,15 @@ vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 vi.mock('../../src/components/common/MapPinSelector', () => ({
   default: ({
     titulo,
+    lat,
+    lng,
     referencia,
     onReferenciaChange,
     onUbicacionSeleccionada,
   }: {
     titulo: string;
+    lat: number;
+    lng: number;
     referencia: string;
     onReferenciaChange: (value: string) => void;
     onUbicacionSeleccionada: (lat: number, lng: number) => void;
@@ -40,6 +44,7 @@ vi.mock('../../src/components/common/MapPinSelector', () => ({
         Referencia {titulo}
         <input value={referencia} onChange={event => onReferenciaChange(event.target.value)} />
       </label>
+      <output data-testid={`map-center-${titulo}`}>{lat},{lng}</output>
       <button type="button" onClick={() => onUbicacionSeleccionada(18.79, -98.91)}>
         Elegir ubicación {titulo}
       </button>
@@ -75,7 +80,11 @@ beforeEach(() => {
       select: vi.fn(() => query),
       eq: vi.fn(() => query),
       single: vi.fn().mockResolvedValue({
-        data: table === 'configuracion_regional' ? { max_pasajeros_cobrables: 6 } : null,
+        data: table === 'configuracion_regional'
+          ? { max_pasajeros_cobrables: 6 }
+          : table === 'regiones'
+            ? { lat_centro: 18.9, lng_centro: -99 }
+            : null,
         error: null,
       }),
       insert: vi.fn().mockResolvedValue({ error: null }),
@@ -93,6 +102,7 @@ describe('solicitar viaje', () => {
     const user = userEvent.setup();
     renderRequest();
     await screen.findByRole('combobox', { name: 'Zona de origen' });
+    expect(await screen.findByTestId('map-center-Punto de partida')).toHaveTextContent('18.9,-99');
     await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
 
     expect(screen.getByText('Las referencias locales son obligatorias')).toBeInTheDocument();
@@ -111,7 +121,7 @@ describe('solicitar viaje', () => {
     await user.click(screen.getByRole('button', { name: 'Elegir ubicación Destino' }));
     await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Solicitud creada. No hay un precio final');
+    expect(await screen.findByText(/Solicitud creada\. El chofer propone el precio por plaza/)).toBeInTheDocument();
     expect(viajeServiceMock.crearSolicitud).toHaveBeenCalledWith(expect.objectContaining({
       regionId: 'region-jona',
       zonaOrigenId: 'zone-origin',

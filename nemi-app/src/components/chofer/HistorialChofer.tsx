@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { comisionService, type ResumenComision } from '../../services/comision';
 import { NavBar } from '../common/NavBar';
 import { Loading } from '../common/States';
 
@@ -24,6 +25,7 @@ interface Viaje {
 export const HistorialChofer: React.FC = () => {
   const { usuario } = useAuth();
   const [viajes, setViajes] = useState<Viaje[]>([]);
+  const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filtroEstado, setFiltroEstado] = useState<string>('completado');
@@ -74,6 +76,12 @@ export const HistorialChofer: React.FC = () => {
       if (dbError) throw dbError;
 
       setViajes((data || []) as unknown as Viaje[]);
+      try {
+        setResumenComision(await comisionService.obtenerResumen());
+      } catch (commissionError) {
+        console.error('Error cargando saldo de comisión:', commissionError);
+        setError('No se pudo cargar el saldo de comisión. Puedes reintentar la consulta.');
+      }
     } catch (err) {
       const mensaje = err instanceof Error ? err.message : 'Error cargando historial';
       setError(mensaje);
@@ -142,6 +150,31 @@ export const HistorialChofer: React.FC = () => {
               Reintentar
             </button>
           </div>
+        )}
+
+        {resumenComision && (
+          <section aria-label="Saldo de comisión" className="grid gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 sm:grid-cols-3">
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Saldo simulado</p>
+              <p className="text-xl font-bold text-emerald-950">
+                {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(resumenComision.saldo_simulado)}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Saldo pendiente</p>
+              <p className="text-xl font-bold text-emerald-950">
+                {new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(resumenComision.saldo_pendiente)}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm font-bold text-emerald-800">Próximo vencimiento</p>
+              <p className="text-base font-semibold text-emerald-950">
+                {resumenComision.proximo_vencimiento
+                  ? new Date(resumenComision.proximo_vencimiento).toLocaleDateString('es-MX')
+                  : 'Sin pagos pendientes'}
+              </p>
+            </div>
+          </section>
         )}
 
         {/* Filtros */}

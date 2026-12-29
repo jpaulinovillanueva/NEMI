@@ -46,7 +46,7 @@ describe('Registro de vehículo rural sin placa', () => {
         p_tipo: 'mototaxi',
         p_placa: plate,
         p_chasis: null,
-        p_capacidad_plazas: 1,
+        p_capacidad_plazas: 2,
         p_tipo_relacion: 'solo_yo',
         p_foto_unidad: photo,
         p_foto_chasis: null,

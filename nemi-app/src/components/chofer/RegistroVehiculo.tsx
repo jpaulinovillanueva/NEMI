@@ -38,6 +38,7 @@ export const RegistroVehiculo: React.FC = () => {
   const [color, setColor] = useState('');
   const [capacidadPlazas, setCapacidadPlazas] = useState(1);
   const [tipoRelacion, setTipoRelacion] = useState<(typeof RELACIONES_VEHICULO)[number]['id']>('solo_yo');
+  const [capacidadMinima, setCapacidadMinima] = useState(1);
   const [capacidadMaxima, setCapacidadMaxima] = useState<number | null>(null);
   const [fotos, setFotos] = useState<{ vehiculo: string | null; chasis: string | null }>({
     vehiculo: null,
@@ -66,7 +67,7 @@ export const RegistroVehiculo: React.FC = () => {
             .single(),
           supabase
             .from('configuracion_capacidad_regional')
-            .select('capacidad_maxima_plazas')
+            .select('capacidad_minima_plazas, capacidad_maxima_plazas')
             .eq('region_id', regionId)
             .eq('tipo_vehiculo', tipo)
             .is('vigente_hasta', null)
@@ -80,10 +81,12 @@ export const RegistroVehiculo: React.FC = () => {
           regional?.max_pasajeros_cobrables ?? 0,
           vehicular?.capacidad_maxima_plazas ?? 0,
         );
-        if (max < 1) throw new Error('No hay capacidad autorizada para este tipo de vehículo en tu región.');
+        const min = vehicular?.capacidad_minima_plazas ?? 1;
+        if (max < min) throw new Error('No hay un rango de capacidad autorizado para este tipo de vehículo en tu región.');
         if (!active) return;
+        setCapacidadMinima(min);
         setCapacidadMaxima(max);
-        setCapacidadPlazas(current => Math.min(current, max));
+        setCapacidadPlazas(current => Math.min(Math.max(current, min), max));
       } catch (caught) {
         if (active) {
           setCapacidadMaxima(null);
@@ -159,7 +162,7 @@ export const RegistroVehiculo: React.FC = () => {
       setError('Agrega una foto de la unidad.');
       return;
     }
-    if (!capacidadMaxima || capacidadPlazas < 1 || capacidadPlazas > capacidadMaxima) {
+    if (!capacidadMaxima || capacidadPlazas < capacidadMinima || capacidadPlazas > capacidadMaxima) {
       setError('La capacidad debe respetar el límite vigente para tu región y vehículo.');
       return;
     }
@@ -300,12 +303,18 @@ export const RegistroVehiculo: React.FC = () => {
               className="mt-1 w-full rounded border border-gray-300 p-2"
               disabled={loading || loadingLimit || !capacidadMaxima}
             >
-              {Array.from({ length: capacidadMaxima ?? 0 }, (_, index) => index + 1).map(capacity => (
+              {Array.from(
+                { length: Math.max(0, (capacidadMaxima ?? 0) - capacidadMinima + 1) },
+                (_, index) => index + capacidadMinima,
+              ).map(capacity => (
                 <option key={capacity} value={capacity}>{capacity}</option>
               ))}
             </select>
             <span className="mt-1 block font-normal text-gray-500">
               {loadingLimit ? 'Cargando capacidad vigente...' : `Máximo permitido: ${capacidadMaxima ?? 'no disponible'}`}
+            </span>
+            <span className="mt-1 block font-normal text-gray-500">
+              {loadingLimit ? ' ' : `Rango permitido: ${capacidadMinima}-${capacidadMaxima ?? 'no disponible'} plazas`}
             </span>
           </label>
 
