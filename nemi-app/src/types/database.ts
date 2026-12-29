@@ -39,8 +39,10 @@ export interface Vehiculo {
   id: string;
   region_id: string;
   tipo: string;
-  placa: string;
-  chasis: string;
+  placa: string | null;
+  chasis: string | null;
+  numero_economico: string | null;
+  color: string | null;
   capacidad_plazas: number | null;
   capacidad_vigente_desde: string | null;
   foto_unidad: string | null;

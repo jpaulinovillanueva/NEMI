@@ -8,9 +8,11 @@ import { Loading } from '../common/States';
 
 interface VehiculoSeleccionado {
   id: string;
-  placa: string;
+  placa: string | null;
   tipo: string;
-  chasis: string;
+  chasis: string | null;
+  numero_economico: string | null;
+  color: string | null;
 }
 
 interface TurnoActivo {
@@ -54,7 +56,7 @@ export const TurnoChofer: React.FC = () => {
 
       const { data: vehiculoData, error: vehicleError } = await supabase
         .from('vehiculos')
-        .select('id, placa, tipo, chasis')
+        .select('id, placa, tipo, chasis, numero_economico, color')
         .eq('id', vehiculoId)
         .single();
       if (vehicleError) throw vehicleError;
@@ -166,7 +168,9 @@ export const TurnoChofer: React.FC = () => {
             </div>
 
             <div className="bg-white rounded-lg p-4 space-y-3 font-mono text-sm">
-              <p><strong>Vehículo:</strong> {vehiculo?.placa} ({vehiculo?.tipo})</p>
+              <p><strong>Vehículo:</strong> {vehiculo?.placa ?? 'Sin placa'} ({vehiculo?.tipo})</p>
+              {vehiculo?.numero_economico && <p><strong>Número económico:</strong> {vehiculo.numero_economico}</p>}
+              {vehiculo?.color && <p><strong>Color:</strong> {vehiculo.color}</p>}
               <p><strong>Desde:</strong> {fechaInicio.toLocaleTimeString()}</p>
               <p><strong>Duración:</strong> {duracion} minutos</p>
             </div>
@@ -223,9 +227,11 @@ export const TurnoChofer: React.FC = () => {
           <h2 className="text-xl font-bold text-green-900">Vehículo de Trabajo</h2>
 
           <div className="bg-gray-50 rounded-lg p-4 space-y-2">
-            <p><strong>Placa:</strong> {vehiculo?.placa}</p>
+            <p><strong>Placa:</strong> {vehiculo?.placa ?? 'Sin placa'}</p>
             <p><strong>Tipo:</strong> {vehiculo?.tipo}</p>
-            <p><strong>Chasis:</strong> {vehiculo?.chasis}</p>
+            {vehiculo?.numero_economico && <p><strong>Número económico:</strong> {vehiculo.numero_economico}</p>}
+            {vehiculo?.color && <p><strong>Color:</strong> {vehiculo.color}</p>}
+            {vehiculo?.chasis && <p><strong>Chasis:</strong> {vehiculo.chasis}</p>}
           </div>
         </div>
 
@@ -263,7 +269,7 @@ export const TurnoChofer: React.FC = () => {
       <ConfirmModal
         mostrar={showConfirm}
         titulo="Iniciar Turno"
-        mensaje={`¿Iniciar turno con el vehículo ${vehiculo?.placa}?`}
+        mensaje={`¿Iniciar turno con el vehículo ${vehiculo?.placa ?? 'Sin placa'}${vehiculo?.numero_economico ? `, número económico ${vehiculo.numero_economico}` : ''}?`}
         onConfirmar={handleInitiarTurno}
         onCancelar={() => setShowConfirm(false)}
       />

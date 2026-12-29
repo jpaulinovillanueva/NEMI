@@ -130,29 +130,37 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
     expect(authServiceMock.obtenerPerfil).not.toHaveBeenCalled();
   });
 
-  it('registra una cuenta pública y actualiza los stores de usuario', async () => {
+  it.each([
+    ['pasajero', '/pasajero/dashboard'],
+    ['chofer', '/chofer/dashboard'],
+    ['comercio', '/comercio/dashboard'],
+    ['repartidor', '/repartidor/dashboard'],
+  ] as const)('registra %s y llega a su panel real', async (role, expectedPath) => {
     const user = userEvent.setup();
     const registeredUser = { id: 'new-user-1' };
-    const registeredProfile = { ...profile, id: registeredUser.id, tipo_usuario: 'comercio' as const };
+    const email = `${role}@nemi.test`;
+    const name = `${role} local`;
+    const registeredProfile = { ...profile, id: registeredUser.id, tipo_usuario: role };
     authServiceMock.registrarse.mockResolvedValue({ user: registeredUser });
     authServiceMock.obtenerPerfil.mockResolvedValue(registeredProfile);
     renderAt('/registro', <RegistroForm />);
 
     await screen.findByRole('option', { name: 'Jonacatepec, Morelos' });
-    await user.type(screen.getByPlaceholderText('Tu nombre'), 'Comercio local');
-    await user.type(screen.getByPlaceholderText('tu@correo.com'), 'comercio@nemi.test');
+    await user.type(screen.getByPlaceholderText('Tu nombre'), name);
+    await user.type(screen.getByPlaceholderText('tu@correo.com'), email);
     await user.type(screen.getByPlaceholderText('+52 ...'), '5550101');
     await user.type(screen.getByPlaceholderText('••••••••'), 'synthetic-password');
-    await user.selectOptions(screen.getAllByRole('combobox')[0], 'comercio');
+    await user.selectOptions(screen.getAllByRole('combobox')[0], role);
     await user.click(screen.getByRole('button', { name: 'Registrarse' }));
 
-    await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent('/dashboard/comercio'));
+    await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent(expectedPath));
+    expect(screen.getByTestId('current-path').textContent).not.toMatch(/^\/dashboard\//);
     expect(authServiceMock.registrarse).toHaveBeenCalledWith(
-      'comercio@nemi.test',
+      email,
       'synthetic-password',
-      'Comercio local',
+      name,
       '5550101',
-      'comercio',
+      role,
       'region-jona',
       null,
     );
@@ -161,6 +169,50 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
       perfil: registeredProfile,
       error: null,
     });
+  });
+
+  it('usa el rol guardado en el perfil aunque difiera de lo elegido en el formulario', async () => {
+    const user = userEvent.setup();
+    const registeredUser = { id: 'new-user-2' };
+    const registeredProfile = { ...profile, id: registeredUser.id, tipo_usuario: 'repartidor' as const };
+    authServiceMock.registrarse.mockResolvedValue({ user: registeredUser });
+    authServiceMock.obtenerPerfil.mockResolvedValue(registeredProfile);
+    renderAt('/registro', <RegistroForm />);
+
+    await screen.findByRole('option', { name: 'Jonacatepec, Morelos' });
+    await user.type(screen.getByPlaceholderText('Tu nombre'), 'Pasajero local');
+    await user.type(screen.getByPlaceholderText('tu@correo.com'), 'pasajero@nemi.test');
+    await user.type(screen.getByPlaceholderText('+52 ...'), '5550102');
+    await user.type(screen.getByPlaceholderText('••••••••'), 'synthetic-password');
+    await user.selectOptions(screen.getAllByRole('combobox')[0], 'pasajero');
+    await user.click(screen.getByRole('button', { name: 'Registrarse' }));
+
+    await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent('/repartidor/dashboard'));
+  });
+
+  it.each([
+    [{ user: null }, null, 'No pudimos confirmar tu cuenta. Inténtalo de nuevo.'],
+    [{ user: { id: 'new-user-3' } }, null, 'No pudimos encontrar tu perfil. Inténtalo de nuevo o contacta a soporte.'],
+    [{ user: { id: 'new-user-4' } }, new Error('profile fetch failed'), 'No pudimos cargar tu perfil. Inténtalo de nuevo o contacta a soporte.'],
+  ])('no navega si el registro no devuelve un usuario o perfil', async (registrationResult, profileError, message) => {
+    const user = userEvent.setup();
+    authServiceMock.registrarse.mockResolvedValue(registrationResult);
+    authServiceMock.obtenerPerfil.mockResolvedValue(null);
+    if (profileError) authServiceMock.obtenerPerfil.mockRejectedValue(profileError);
+    renderAt('/registro', <RegistroForm />);
+
+    await screen.findByRole('option', { name: 'Jonacatepec, Morelos' });
+    await user.type(screen.getByPlaceholderText('Tu nombre'), 'Pasajero local');
+    await user.type(screen.getByPlaceholderText('tu@correo.com'), 'pasajero@nemi.test');
+    await user.type(screen.getByPlaceholderText('+52 ...'), '5550102');
+    await user.type(screen.getByPlaceholderText('••••••••'), 'synthetic-password');
+    await user.click(screen.getByRole('button', { name: 'Registrarse' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/registro');
+    expect(useAuthStore.getState().perfil).toBeNull();
+    if (registrationResult.user) expect(authServiceMock.obtenerPerfil).toHaveBeenCalledWith(registrationResult.user.id);
+    else expect(authServiceMock.obtenerPerfil).not.toHaveBeenCalled();
   });
 
   it('rechaza un rol privilegiado enviado al formulario y muestra el error del registro', async () => {

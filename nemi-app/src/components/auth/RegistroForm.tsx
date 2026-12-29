@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authService, type RolRegistroPublico } from '../../services/auth';
+import { rolService } from '../../services/rol';
 import { supabase } from '../../config/supabase';
 import { useAuthStore } from '../../stores';
-import type { Region, Zona } from '../../types/database';
+import type { Perfil, Region, Zona } from '../../types/database';
 
 function isPublicRegistrationRole(role: string): role is RolRegistroPublico {
   return role === 'pasajero'
@@ -38,6 +39,7 @@ export const RegistroForm: React.FC = () => {
   });
 
   const [cargando, setCargandoLocal] = useState(false);
+  const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -118,6 +120,7 @@ export const RegistroForm: React.FC = () => {
     e.preventDefault();
     setCargandoLocal(true);
     setError(null);
+    setErrorRegistro(null);
 
     try {
       const result = await authService.registrarse(
@@ -130,15 +133,27 @@ export const RegistroForm: React.FC = () => {
         zonaHabitualId || null
       );
 
-      if (result.user) {
-        const perfil = await authService.obtenerPerfil(result.user.id);
-        setPerfil(perfil);
-        setUsuario(result.user);
+      if (!result.user) {
+        throw new Error('No pudimos confirmar tu cuenta. Inténtalo de nuevo.');
       }
 
-      navigate(`/dashboard/${formData.tipoUsuario}`);
-    } catch (error: any) {
-      setError(error.message || 'Error en el registro');
+      let perfil: Perfil | null;
+      try {
+        perfil = await authService.obtenerPerfil(result.user.id);
+      } catch {
+        throw new Error('No pudimos cargar tu perfil. Inténtalo de nuevo o contacta a soporte.');
+      }
+      if (!perfil) {
+        throw new Error('No pudimos encontrar tu perfil. Inténtalo de nuevo o contacta a soporte.');
+      }
+
+      setPerfil(perfil);
+      setUsuario(result.user);
+      navigate(rolService.obtenerRutaDashboard(perfil.tipo_usuario || formData.tipoUsuario), { replace: true });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'No se pudo completar el registro. Inténtalo de nuevo.';
+      setError(message);
+      setErrorRegistro(message);
     } finally {
       setCargandoLocal(false);
     }
@@ -151,6 +166,7 @@ export const RegistroForm: React.FC = () => {
         <p className="text-center text-gray-600 mb-8">Plataforma de Movilidad Rural</p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {errorRegistro && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-800">{errorRegistro}</div>}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Nombre Completo</label>
             <input

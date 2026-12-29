@@ -7,9 +7,11 @@ import { Loading } from '../common/States';
 
 interface Vehiculo {
   id: string;
-  placa: string;
+  placa: string | null;
   tipo: string;
-  chasis: string;
+  chasis: string | null;
+  numero_economico: string | null;
+  color: string | null;
   foto_unidad: string | null;
   relacion: string;
 }
@@ -49,6 +51,8 @@ export const SeleccionVehiculo: React.FC = () => {
             placa,
             tipo,
             chasis,
+            numero_economico,
+            color,
             foto_unidad,
             activo
           )
@@ -71,6 +75,8 @@ export const SeleccionVehiculo: React.FC = () => {
         placa: item.vehiculos.placa,
         tipo: item.vehiculos.tipo,
         chasis: item.vehiculos.chasis,
+        numero_economico: item.vehiculos.numero_economico,
+        color: item.vehiculos.color,
         foto_unidad: item.vehiculos.foto_unidad,
         relacion: item.tipo_relacion,
       }));
@@ -171,7 +177,7 @@ export const SeleccionVehiculo: React.FC = () => {
                     {vehiculo.foto_unidad ? (
                       <img
                         src={vehiculo.foto_unidad}
-                        alt={vehiculo.placa}
+                        alt={`${vehiculo.tipo}: ${vehiculo.placa ?? 'Sin placa'}${vehiculo.numero_economico ? `, número económico ${vehiculo.numero_economico}` : ''}${vehiculo.color ? `, color ${vehiculo.color}` : ''}`}
                         className="w-32 h-32 object-cover rounded-lg"
                       />
                     ) : (
@@ -181,11 +187,13 @@ export const SeleccionVehiculo: React.FC = () => {
                     )}
 
                     <div className="flex-1">
-                      <h2 className="text-2xl font-bold text-green-900 mb-2">{vehiculo.placa}</h2>
+                      <h2 className="text-2xl font-bold text-green-900 mb-2">{vehiculo.placa ?? 'Sin placa'}</h2>
 
                       <div className="space-y-1 text-gray-700 mb-4">
                         <p><strong>Tipo:</strong> {vehiculo.tipo}</p>
-                        <p><strong>Chasis:</strong> {vehiculo.chasis}</p>
+                        {vehiculo.numero_economico && <p><strong>Número económico:</strong> {vehiculo.numero_economico}</p>}
+                        {vehiculo.color && <p><strong>Color:</strong> {vehiculo.color}</p>}
+                        {vehiculo.chasis && <p><strong>Chasis:</strong> {vehiculo.chasis}</p>}
                         <p><strong>Relación:</strong> {vehiculo.relacion}</p>
                       </div>
 

@@ -32,7 +32,10 @@ export const RegistroVehiculo: React.FC = () => {
   const regionId = useAuthStore(state => state.regionId);
   const [tipo, setTipo] = useState<(typeof TIPOS_VEHICULO)[number]['id']>('mototaxi');
   const [placa, setPlaca] = useState('');
+  const [sinPlaca, setSinPlaca] = useState(false);
   const [chasis, setChasis] = useState('');
+  const [numeroEconomico, setNumeroEconomico] = useState('');
+  const [color, setColor] = useState('');
   const [capacidadPlazas, setCapacidadPlazas] = useState(1);
   const [tipoRelacion, setTipoRelacion] = useState<(typeof RELACIONES_VEHICULO)[number]['id']>('solo_yo');
   const [capacidadMaxima, setCapacidadMaxima] = useState<number | null>(null);
@@ -140,8 +143,20 @@ export const RegistroVehiculo: React.FC = () => {
       setError('Se requiere una sesión de chofer con región asignada.');
       return;
     }
-    if (!placa.trim() || !chasis.trim()) {
-      setError('La placa y el número de chasis son obligatorios.');
+    if (sinPlaca && !numeroEconomico.trim()) {
+      setError('Si tu unidad no tiene placa, escribe su número económico.');
+      return;
+    }
+    if ((!sinPlaca && !placa.trim()) && !numeroEconomico.trim()) {
+      setError('Escribe una placa o el número económico de la unidad.');
+      return;
+    }
+    if (!color.trim()) {
+      setError('Escribe el color de la unidad.');
+      return;
+    }
+    if (!fotos.vehiculo) {
+      setError('Agrega una foto de la unidad.');
       return;
     }
     if (!capacidadMaxima || capacidadPlazas < 1 || capacidadPlazas > capacidadMaxima) {
@@ -161,12 +176,14 @@ export const RegistroVehiculo: React.FC = () => {
       const { data: vehicle, error: vehicleError } = await supabase.rpc('registrar_vehiculo_chofer', {
         p_region_id: regionId,
         p_tipo: tipo,
-        p_placa: placa,
-        p_chasis: chasis,
+        p_placa: sinPlaca ? null : placa.trim() || null,
+        p_chasis: chasis.trim() || null,
         p_capacidad_plazas: capacidadPlazas,
         p_tipo_relacion: tipoRelacion,
         p_foto_unidad: fotoVehiculo,
         p_foto_chasis: fotoChasis,
+        p_numero_economico: numeroEconomico.trim() || null,
+        p_color: color.trim(),
       });
       if (vehicleError) throw vehicleError;
       if (!vehicle) throw new Error('El vehículo no fue guardado.');
@@ -214,25 +231,62 @@ export const RegistroVehiculo: React.FC = () => {
             </select>
           </label>
 
+          <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+            <label className="block text-sm font-bold text-gray-700">
+              Placa (opcional)
+              <input
+                aria-label="Placa (opcional)"
+                value={placa}
+                onChange={event => setPlaca(event.target.value.toUpperCase())}
+                maxLength={20}
+                className="mt-1 w-full rounded border border-gray-300 p-2"
+                disabled={loading || sinPlaca}
+              />
+            </label>
+            <label className="flex min-h-11 items-center gap-3 rounded border border-gray-300 px-4 py-2 text-base font-bold text-gray-800">
+              <input
+                type="checkbox"
+                checked={sinPlaca}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setSinPlaca(checked);
+                  if (checked) setPlaca('');
+                }}
+                disabled={loading}
+                className="h-5 w-5"
+              />
+              Sin placa
+            </label>
+          </div>
+
           <label className="block text-sm font-bold text-gray-700">
-            Placa
+            Número de chasis (opcional)
             <input
-              value={placa}
-              onChange={event => setPlaca(event.target.value.toUpperCase())}
-              maxLength={20}
-              required
+              value={chasis}
+              onChange={event => setChasis(event.target.value)}
+              maxLength={50}
               className="mt-1 w-full rounded border border-gray-300 p-2"
               disabled={loading}
             />
           </label>
 
           <label className="block text-sm font-bold text-gray-700">
-            Número de chasis
+            Número económico (el número pintado en la unidad, ej. 12)
             <input
-              value={chasis}
-              onChange={event => setChasis(event.target.value)}
+              value={numeroEconomico}
+              onChange={event => setNumeroEconomico(event.target.value)}
+              maxLength={30}
+              className="mt-1 w-full rounded border border-gray-300 p-2"
+              disabled={loading}
+            />
+          </label>
+
+          <label className="block text-sm font-bold text-gray-700">
+            Color de la unidad
+            <input
+              value={color}
+              onChange={event => setColor(event.target.value)}
               maxLength={50}
-              required
               className="mt-1 w-full rounded border border-gray-300 p-2"
               disabled={loading}
             />
@@ -275,7 +329,7 @@ export const RegistroVehiculo: React.FC = () => {
           </fieldset>
 
           <label className="block text-sm font-bold text-gray-700">
-            Foto del vehículo (opcional)
+            Foto de la unidad
             <input type="file" accept="image/*" onChange={event => handleFotoChange(event, 'vehiculo')} disabled={loading} className="mt-1 block w-full" />
           </label>
           {fotos.vehiculo && <img src={fotos.vehiculo} alt="Vista previa del vehículo" className="max-h-48 rounded-lg" />}
