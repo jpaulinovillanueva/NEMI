@@ -148,6 +148,39 @@ describe('solicitar viaje', () => {
     expect(screen.getByRole('button', { name: 'Solicitar viaje' })).toBeEnabled();
   });
 
+  it('muestra solo el mensaje en español de un error PostgREST plano', async () => {
+    viajeServiceMock.crearSolicitud.mockRejectedValue({
+      message: 'Tu cuenta está en pausa temporal por cancelaciones.',
+      code: 'P0001',
+      details: 'SQL detail that must stay hidden',
+    });
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Casa');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Clínica');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Tu cuenta está en pausa temporal por cancelaciones.',
+    );
+    expect(document.body.textContent).not.toContain('P0001');
+    expect(document.body.textContent).not.toContain('SQL detail');
+  });
+
+  it('mantiene el mensaje genérico si el objeto de error no tiene mensaje útil', async () => {
+    viajeServiceMock.crearSolicitud.mockRejectedValue({ message: '  ', code: 'P0001' });
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Casa');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Clínica');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ocurrió un error inesperado');
+    expect(document.body.textContent).not.toContain('P0001');
+  });
+
   it('deshabilita la solicitud cuando falta sesión o región', async () => {
     hooksMock.useAuth.mockReturnValue({ usuario: null });
     useAuthStore.getState().setRegionId('');

@@ -35,6 +35,7 @@ const browserAudit = new WeakMap<Page, {
   requestFailures: number;
   expectedAbortedRequests: number;
   expectedOfflineFailures: number;
+  expectedBlockedRequests: number;
   serverErrors: number;
   criticalNotFound: number;
   consoleErrorDetails: string[];
@@ -46,6 +47,7 @@ const browserActors = new WeakMap<Page, string>();
 const browserSessions = new WeakMap<Page, boolean>();
 const relatedBrowserPages = new WeakMap<Page, Page[]>();
 const offlineNetworkExpected = new WeakSet<Page>();
+const pausedRequestExpected = new WeakSet<Page>();
 const emptyMapTile = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=',
   'base64',
@@ -66,6 +68,7 @@ async function trackBrowserErrors(page: Page, actor = 'unknown') {
     requestFailures: 0,
     expectedAbortedRequests: 0,
     expectedOfflineFailures: 0,
+    expectedBlockedRequests: 0,
     serverErrors: 0,
     criticalNotFound: 0,
     consoleErrorDetails: [],
@@ -87,6 +90,13 @@ async function trackBrowserErrors(page: Page, actor = 'unknown') {
       return;
     }
     if (message.type() === 'error') {
+      if (
+        pausedRequestExpected.has(page)
+        && message.text() === 'Failed to load resource: the server responded with a status of 400 (Bad Request)'
+      ) {
+        audit.expectedBlockedRequests += 1;
+        return;
+      }
       audit.consoleErrors += 1;
       audit.consoleErrorDetails.push(
         `${Date.now()} ${page.url()} ${message.text().slice(0, 500)}`,
@@ -333,7 +343,7 @@ async function createRequestFromUI(page: Page, origin: string, destination: stri
   await page.locator('input[placeholder^="Ej: Frente a la tienda"]').nth(0).fill(origin);
   await page.locator('input[placeholder^="Ej: Frente a la tienda"]').nth(1).fill(destination);
   await page.getByRole('button', { name: /Solicitar viaje/i }).click();
-  await expect(page.getByRole('status')).toContainText('Solicitud creada. No hay un precio final');
+  await expect(page.getByRole('status')).toContainText('Solicitud creada. El chofer propone el precio por plaza');
 }
 
 async function offerRequestAndConfirm(
@@ -952,8 +962,14 @@ test.describe('E2E con Supabase Auth local real', () => {
       await expect(page).toHaveURL(/\/pasajero\/solicitar-viaje$/);
       await page.locator('input[placeholder^="Ej: Frente a la tienda"]').nth(0).fill(blockedOrigin);
       await page.locator('input[placeholder^="Ej: Frente a la tienda"]').nth(1).fill('Destino E2E con pausa');
-      await page.getByRole('button', { name: 'Solicitar viaje', exact: true }).click();
-      await expect(page.getByRole('alert')).toContainText(/pausa|cancelaciones/i);
+      pausedRequestExpected.add(page);
+      try {
+        await page.getByRole('button', { name: 'Solicitar viaje', exact: true }).click();
+        await expect(page.getByRole('alert')).toContainText(/pausa|cancelaciones/i);
+      } finally {
+        pausedRequestExpected.delete(page);
+      }
+      expect(browserAudit.get(page)?.expectedBlockedRequests).toBe(1);
       const blockedRequest = await passengerClient.from('solicitudes_viaje').select('id')
         .eq('origen_referencia', blockedOrigin).maybeSingle();
       if (blockedRequest.error) throw blockedRequest.error;

@@ -13,7 +13,12 @@ interface PuntoMapa {
 }
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = error.message;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  return 'Ocurrió un error inesperado';
 }
 
 export const SolicitarViaje: React.FC = () => {
