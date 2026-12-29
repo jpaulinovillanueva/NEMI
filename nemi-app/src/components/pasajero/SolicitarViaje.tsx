@@ -217,6 +217,12 @@ export const SolicitarViaje: React.FC = () => {
         <p className="text-sm text-gray-600">
           El precio es por plaza y lo propone el chofer. El total se calcula con tus plazas ocupadas; los bebés sin plaza no se cobran. Confirmas el total antes de crear el viaje.
         </p>
+        <a
+          href="/pasajero/mandados"
+          className="mt-3 rounded-lg border border-green-800 px-4 py-2 font-semibold text-green-900"
+        >
+          Solicitar un mandado
+        </a>
       </div>
 
       {zonas.length > 0 && (

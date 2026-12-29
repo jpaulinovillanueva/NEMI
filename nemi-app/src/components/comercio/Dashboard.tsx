@@ -4,9 +4,10 @@ import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { comercioService } from '../../services/comercio';
 import { comisionService, type ResumenComision } from '../../services/comision';
+import { mandadoService } from '../../services/mandado';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { Pedido } from '../../types/database';
+import type { Pedido, TransferenciaMandadoComercio } from '../../types/database';
 
 export const ComercialoDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -14,6 +15,9 @@ export const ComercialoDashboard: React.FC = () => {
   const perfil = useAuthStore(state => state.perfil);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [pedidoActivo, setPedidoActivo] = useState<Pedido | null>(null);
+  const [transferenciasMandados, setTransferenciasMandados] = useState<TransferenciaMandadoComercio[]>([]);
+  const [confirmandoTransferencia, setConfirmandoTransferencia] = useState<string | null>(null);
+  const [errorTransferencia, setErrorTransferencia] = useState<string | null>(null);
   const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +34,13 @@ export const ComercialoDashboard: React.FC = () => {
       const todosLosPedidos = await comercioService.obtenerPedidosComercio(comercio.id);
       setPedidos(todosLosPedidos.slice(0, 20));
       setResumenComision(await comisionService.obtenerResumen());
+      try {
+        setTransferenciasMandados(await mandadoService.listarTransferenciasComercio());
+        setErrorTransferencia(null);
+      } catch (transferError) {
+        console.error('Error cargando transferencias de mandados:', transferError);
+        setErrorTransferencia('No se pudieron cargar las transferencias de mandados.');
+      }
       setPedidoActivo(todosLosPedidos.find(pedido =>
         ['confirmado', 'preparando', 'listo', 'asignado', 'recogido', 'en_camino'].includes(pedido.estado),
       ) ?? null);
@@ -40,6 +51,26 @@ export const ComercialoDashboard: React.FC = () => {
       setCargando(false);
     }
   }, [perfil, usuario]);
+
+  const confirmarTransferencia = async (mandadoId: string) => {
+    setConfirmandoTransferencia(mandadoId);
+    setErrorTransferencia(null);
+    try {
+      await mandadoService.confirmarTransferencia(mandadoId);
+      setTransferenciasMandados(current => current.map(transferencia =>
+        transferencia.id === mandadoId
+          ? { ...transferencia, pago_mercancia_estado: 'confirmado_por_comercio' }
+          : transferencia,
+      ));
+    } catch (caught) {
+      console.error('Error confirmando transferencia del mandado:', caught);
+      setErrorTransferencia(caught instanceof Error
+        ? caught.message
+        : 'No se pudo confirmar la transferencia.');
+    } finally {
+      setConfirmandoTransferencia(null);
+    }
+  };
 
   useEffect(() => {
     cargarPedidos();
@@ -92,6 +123,42 @@ export const ComercialoDashboard: React.FC = () => {
             </div>
           </section>
         )}
+
+        <section className="space-y-3 rounded-lg border border-blue-200 bg-white p-5 shadow-sm">
+          <div>
+            <h2 className="text-lg font-bold text-blue-950">Transferencias de mercancía para mandados</h2>
+            <p className="text-sm text-gray-600">Confirma únicamente cuando hayas recibido la transferencia. No se muestran datos del cliente.</p>
+          </div>
+          {errorTransferencia && (
+            <p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-800">{errorTransferencia}</p>
+          )}
+          {transferenciasMandados.length === 0 ? (
+            <p className="text-sm text-gray-600">No hay transferencias pendientes.</p>
+          ) : transferenciasMandados.map(transferencia => (
+            <article key={transferencia.id} className="rounded border p-3">
+              <p className="font-semibold text-gray-900">{transferencia.descripcion}</p>
+              <p className="text-sm text-gray-700">
+                Mercancía: ${Number(transferencia.monto_mercancia_estimado).toFixed(2)}
+                {transferencia.monto_mercancia_confirmado !== null
+                  ? ` · monto confirmado ${Number(transferencia.monto_mercancia_confirmado).toFixed(2)}`
+                  : ''}
+              </p>
+              <p className="mt-1 text-xs text-gray-600">
+                Estado: {transferencia.pago_mercancia_estado.replaceAll('_', ' ')}
+              </p>
+              {transferencia.pago_mercancia_estado === 'pendiente' && (
+                <button
+                  type="button"
+                  onClick={() => void confirmarTransferencia(transferencia.id)}
+                  disabled={confirmandoTransferencia === transferencia.id}
+                  className="mt-3 rounded bg-blue-800 px-4 py-2 font-semibold text-white disabled:opacity-50"
+                >
+                  {confirmandoTransferencia === transferencia.id ? 'Confirmando...' : 'Confirmar transferencia recibida'}
+                </button>
+              )}
+            </article>
+          ))}
+        </section>
 
         {/* Pedido activo */}
         {pedidoActivo && (

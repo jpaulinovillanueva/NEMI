@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
@@ -37,6 +38,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 export const SolicitudesDisponibles: React.FC = () => {
+  const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
   const [solicitudes, setSolicitudes] = useState<SolicitudViaje[]>([]);
@@ -201,6 +203,13 @@ export const SolicitudesDisponibles: React.FC = () => {
     <div className="min-h-screen bg-gray-50">
       <NavBar titulo="Solicitudes disponibles" mostrarRetorno={true} />
       <div className="mx-auto max-w-2xl space-y-4 p-4">
+        <button
+          type="button"
+          onClick={() => navigate('/chofer/mandados-disponibles')}
+          className="w-full rounded-lg border border-green-900 bg-white py-3 font-semibold text-green-900"
+        >
+          Ver mandados disponibles
+        </button>
         <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
           El precio lo propones por plaza y tú puedes cambiar la sugerencia. El pasajero confirma el total antes de crear el viaje; la cuota Nemi no se suma a su tarifa.
         </p>

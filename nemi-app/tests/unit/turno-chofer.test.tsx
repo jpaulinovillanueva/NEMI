@@ -9,6 +9,7 @@ const { hooksMock, supabaseMock } = vi.hoisted(() => ({
   },
   supabaseMock: {
     from: vi.fn(),
+    rpc: vi.fn(),
   },
 }));
 
@@ -49,6 +50,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'driver-1' } });
+  supabaseMock.rpc.mockResolvedValue({
+    data: [{
+      permitir_mandados: true,
+      permitir_compra_adelanto: true,
+      permitir_compra_chofer: true,
+      permitir_transferencia_comercio: true,
+      monto_maximo_compra_chofer: 500,
+    }],
+    error: null,
+  });
 });
 
 describe('TurnoChofer', () => {
@@ -65,6 +76,7 @@ describe('TurnoChofer', () => {
     const user = userEvent.setup();
     const postgrest = queuePostgrestResponses(supabaseMock, [
       ok({ id: 'driver-1' }),
+      ok({ region_id: 'region-jona' }),
       ok(vehicle),
       ok(null),
       ok(null),
@@ -85,6 +97,8 @@ describe('TurnoChofer', () => {
         vehiculo_id: vehicle.id,
         estado: 'activo',
         inicio: expect.any(String),
+        acepta_pasajeros: true,
+        acepta_mandados: false,
       })],
     });
   });
@@ -93,14 +107,21 @@ describe('TurnoChofer', () => {
     sessionStorage.setItem('vehiculoSeleccionado', vehicle.id);
     queuePostgrestResponses(supabaseMock, [
       ok({ id: 'driver-1' }),
+      ok({ region_id: 'region-jona' }),
       ok(vehicle),
-      ok({ id: 'shift-active', estado: 'activo', inicio: new Date().toISOString() }),
+      ok({
+        id: 'shift-active',
+        estado: 'activo',
+        inicio: new Date().toISOString(),
+        acepta_pasajeros: true,
+        acepta_mandados: false,
+      }),
     ]);
     const user = userEvent.setup();
     renderShift();
 
-    expect(await screen.findByText('Estás disponible para aceptar viajes')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Ver Solicitudes Disponibles/ }));
+    expect(await screen.findByText(/Aceptas: pasajeros/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Ver solicitudes de pasajeros/ }));
     expect(screen.getByTestId('path')).toHaveTextContent('/chofer/solicitudes-disponibles');
   });
 
@@ -109,6 +130,7 @@ describe('TurnoChofer', () => {
     const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     queuePostgrestResponses(supabaseMock, [
       ok({ id: 'driver-1' }),
+      ok({ region_id: 'region-jona' }),
       ok(vehicle),
       ok(null),
       ok(null),

@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { comisionService, type ResumenComision } from '../../services/comision';
+import { mandadoService } from '../../services/mandado';
 import { NavBar } from '../common/NavBar';
 import { Loading } from '../common/States';
+import type { Mandado } from '../../types/database';
 
 interface Viaje {
   id: string;
@@ -23,8 +26,11 @@ interface Viaje {
 }
 
 export const HistorialChofer: React.FC = () => {
+  const navigate = useNavigate();
   const { usuario } = useAuth();
   const [viajes, setViajes] = useState<Viaje[]>([]);
+  const [mandados, setMandados] = useState<Mandado[]>([]);
+  const [ingresosMandados, setIngresosMandados] = useState(0);
   const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -76,6 +82,20 @@ export const HistorialChofer: React.FC = () => {
       if (dbError) throw dbError;
 
       setViajes((data || []) as unknown as Viaje[]);
+      const allMandates = await mandadoService.listarChofer(chofer.id);
+      setIngresosMandados(allMandates
+        .filter(mandate => mandate.estado === 'entregado' && mandate.pago_mandado_estado === 'pagado')
+        .reduce((sum, mandate) => sum + Number(mandate.precio_mandado ?? 0), 0));
+      setMandados(allMandates.filter(mandate => {
+        if (filtroEstado === 'completado' || filtroEstado === 'pagado') {
+          return mandate.estado === 'entregado' && mandate.pago_mandado_estado === 'pagado';
+        }
+        if (filtroEstado === 'cancelado') return mandate.estado === 'cancelado';
+        if (filtroEstado === 'sin_pagar') {
+          return mandate.estado === 'entregado' && mandate.pago_mandado_estado === 'no_pagado';
+        }
+        return true;
+      }));
       try {
         setResumenComision(await comisionService.obtenerResumen());
       } catch (commissionError) {
@@ -176,6 +196,12 @@ export const HistorialChofer: React.FC = () => {
             </div>
           </section>
         )}
+
+        <section className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+          <h2 className="font-bold text-emerald-900">Ganancia por mandados pagados</h2>
+          <p className="text-xl font-bold text-emerald-950">${ingresosMandados.toFixed(2)} MXN</p>
+          <p className="text-sm text-emerald-800">Solo incluye el precio del servicio; la mercancía no es ganancia.</p>
+        </section>
 
         {/* Filtros */}
         <div className="bg-white rounded-lg shadow-md p-4">
@@ -303,6 +329,39 @@ export const HistorialChofer: React.FC = () => {
             <p className="text-green-700 font-semibold">✅ Sin viajes en este estado</p>
           </div>
         )}
+
+        <section className="space-y-3">
+          <h2 className="text-xl font-bold text-green-900">📦 Historial de mandados</h2>
+          {mandados.length === 0 ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+              Sin mandados en este estado.
+            </div>
+          ) : mandados.map(mandado => (
+            <button
+              type="button"
+              key={mandado.id}
+              onClick={() => navigate(`/mandado/${mandado.id}`)}
+              className="w-full rounded-lg border-l-4 border-emerald-700 bg-white p-4 text-left shadow"
+            >
+              <span className="flex items-start justify-between gap-3">
+                <span>
+                  <span className="block font-bold text-gray-800">{mandado.descripcion}</span>
+                  <span className="block text-sm text-gray-600">
+                    Servicio: ${Number(mandado.precio_mandado ?? 0).toFixed(2)}
+                    {mandado.monto_mercancia_confirmado !== null
+                      ? ` · mercancía ${Number(mandado.monto_mercancia_confirmado).toFixed(2)} (separada)`
+                      : ''}
+                  </span>
+                </span>
+                <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900">
+                  {mandado.estado === 'entregado'
+                    ? mandado.pago_mandado_estado === 'pagado' ? 'Pagado' : 'Sin pagar'
+                    : mandado.estado}
+                </span>
+              </span>
+            </button>
+          ))}
+        </section>
 
         {/* Paginación */}
         {viajes.length >= itemsPerPage && (

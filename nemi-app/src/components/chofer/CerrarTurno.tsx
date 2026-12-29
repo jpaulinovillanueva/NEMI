@@ -9,6 +9,8 @@ import { Loading } from '../common/States';
 interface TurnoResumen {
   duracion_minutos: number;
   viajes_completados: number;
+  mandados_completados: number;
+  ingresos_mandados: number;
   ingresos_totales: number;
   calificacion_promedio: number;
 }
@@ -69,7 +71,14 @@ export const CerrarTurno: React.FC = () => {
         .limit(1);
 
       if (viajesActivosError) throw viajesActivosError;
-      setViajeActivo(Boolean(viajesActivos?.length));
+      const { data: mandadosActivos, error: mandadosActivosError } = await supabase
+        .from('mandados')
+        .select('id')
+        .eq('turno_id', turnoData.id)
+        .in('estado', ['aceptado', 'recogido', 'en_camino'])
+        .limit(1);
+      if (mandadosActivosError) throw mandadosActivosError;
+      setViajeActivo(Boolean(viajesActivos?.length || mandadosActivos?.length));
 
       const fechaInicio = new Date(turnoData.inicio);
       const duracionMinutos = Math.floor((Date.now() - fechaInicio.getTime()) / 60000);
@@ -81,6 +90,17 @@ export const CerrarTurno: React.FC = () => {
         .eq('estado', 'completado');
 
       const ingresosTotales = viajes?.reduce((sum, v) => sum + (v.tarifa_chofer || 0), 0) || 0;
+      const { data: mandados, error: mandadosError } = await supabase
+        .from('mandados')
+        .select('estado, precio_mandado, pago_mandado_estado')
+        .eq('turno_id', turnoData.id)
+        .eq('estado', 'entregado');
+      if (mandadosError) throw mandadosError;
+      const mandadosPagados = mandados?.filter(mandado => mandado.pago_mandado_estado === 'pagado') ?? [];
+      const ingresosMandados = mandadosPagados.reduce(
+        (sum, mandado) => sum + Number(mandado.precio_mandado ?? 0),
+        0,
+      );
       const calificaciones = viajes?.filter(v => v.calificacion_chofer).map(v => v.calificacion_chofer) || [];
       const calificacionPromedio = calificaciones.length > 0
         ? calificaciones.reduce((a, b) => a + b, 0) / calificaciones.length
@@ -89,7 +109,9 @@ export const CerrarTurno: React.FC = () => {
       setResumen({
         duracion_minutos: duracionMinutos,
         viajes_completados: viajes?.length || 0,
-        ingresos_totales: ingresosTotales,
+        mandados_completados: mandadosPagados.length,
+        ingresos_mandados: ingresosMandados,
+        ingresos_totales: ingresosTotales + ingresosMandados,
         calificacion_promedio: calificacionPromedio,
       });
     } catch (err) {
@@ -121,9 +143,16 @@ export const CerrarTurno: React.FC = () => {
         .limit(1);
 
       if (viajesActivosError) throw viajesActivosError;
-      if (viajesActivos?.length) {
+      const { data: mandadosActivos, error: mandadosActivosError } = await supabase
+        .from('mandados')
+        .select('id')
+        .eq('turno_id', turno.id)
+        .in('estado', ['aceptado', 'recogido', 'en_camino'])
+        .limit(1);
+      if (mandadosActivosError) throw mandadosActivosError;
+      if (viajesActivos?.length || mandadosActivos?.length) {
         setViajeActivo(true);
-        throw new Error('Finaliza o cancela el viaje activo antes de cerrar tu turno.');
+        throw new Error('Finaliza o cancela el viaje o mandado activo antes de cerrar tu turno.');
       }
 
       const { error: updateError } = await supabase
@@ -195,7 +224,7 @@ export const CerrarTurno: React.FC = () => {
           <h1 className="text-3xl font-bold text-green-900 mb-2">Resumen de Turno</h1>
 
           {/* Estadísticas */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             {/* Duración */}
             <div className="bg-blue-50 rounded-lg p-4 border-l-4 border-blue-600">
               <p className="text-gray-600 text-sm font-semibold mb-1">⏱️ Duración</p>
@@ -219,12 +248,27 @@ export const CerrarTurno: React.FC = () => {
               </p>
             </div>
 
+            <div className="bg-emerald-50 rounded-lg p-4 border-l-4 border-emerald-600">
+              <p className="text-gray-600 text-sm font-semibold mb-1">📦 Mandados pagados</p>
+              <p className="text-2xl font-bold text-emerald-900">
+                {resumen?.mandados_completados || 0}
+              </p>
+            </div>
+
             {/* Ingresos */}
             <div className="bg-yellow-50 rounded-lg p-4 border-l-4 border-yellow-600">
-              <p className="text-gray-600 text-sm font-semibold mb-1">💰 Ingresos</p>
+              <p className="text-gray-600 text-sm font-semibold mb-1">💰 Ingresos totales</p>
               <p className="text-2xl font-bold text-yellow-900">
                 ${resumen?.ingresos_totales?.toFixed(2) || '0.00'}
               </p>
+            </div>
+
+            <div className="bg-teal-50 rounded-lg p-4 border-l-4 border-teal-600">
+              <p className="text-gray-600 text-sm font-semibold mb-1">Ganancia por mandados</p>
+              <p className="text-2xl font-bold text-teal-900">
+                ${resumen?.ingresos_mandados?.toFixed(2) || '0.00'}
+              </p>
+              <p className="text-xs text-gray-600">No incluye mercancía.</p>
             </div>
 
             {/* Calificación */}
@@ -238,12 +282,15 @@ export const CerrarTurno: React.FC = () => {
         </div>
 
         {/* Detalles de viajes */}
-        {resumen && resumen.viajes_completados > 0 && (
+        {resumen && (resumen.viajes_completados > 0 || resumen.mandados_completados > 0) && (
           <div className="bg-white rounded-lg shadow-md p-6">
             <h2 className="text-xl font-bold text-green-900 mb-4">📊 Detalles Importantes</h2>
             <ul className="space-y-2 text-gray-700">
-              <li>✅ Promedio por viaje: ${(resumen.ingresos_totales / resumen.viajes_completados).toFixed(2)}</li>
+              {resumen.viajes_completados > 0 && (
+                <li>✅ Promedio por viaje: ${((resumen.ingresos_totales - resumen.ingresos_mandados) / resumen.viajes_completados).toFixed(2)}</li>
+              )}
               <li>✅ Viajes completados: {resumen.viajes_completados}</li>
+              <li>✅ Mandados pagados: {resumen.mandados_completados}</li>
               {resumen.calificacion_promedio > 0 && (
                 <li>✅ Clientes satisfechos: {Math.round((resumen.calificacion_promedio / 5) * 100)}%</li>
               )}
@@ -259,7 +306,7 @@ export const CerrarTurno: React.FC = () => {
         {viajeActivo && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
             <p role="status" className="text-amber-900 font-semibold">
-              Finaliza o cancela el viaje activo antes de cerrar tu turno.
+            Finaliza o cancela el viaje o mandado activo antes de cerrar tu turno.
             </p>
           </div>
         )}

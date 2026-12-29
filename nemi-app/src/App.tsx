@@ -24,6 +24,7 @@ const MisViajesPasajero = lazy(() => import('./components/pasajero/MisViajes').t
 const ViajeActivo = lazy(() => import('./components/pasajero/ViajeActivo').then(module => ({ default: module.ViajeActivo })));
 const SolicitudCancelacion = lazy(() => import('./components/pasajero/SolicitudCancelacion').then(module => ({ default: module.SolicitudCancelacion })));
 const SolicitarViaje = lazy(() => import('./components/pasajero/SolicitarViaje').then(module => ({ default: module.SolicitarViaje })));
+const MandadoEnProgreso = lazy(() => import('./components/common/MandadoEnProgreso').then(module => ({ default: module.MandadoEnProgreso })));
 const CalificacionChofer = lazy(() => import('./components/pasajero/CalificacionChofer').then(module => ({ default: module.CalificacionChofer })));
 const CompartirViaje = lazy(() => import('./components/pasajero/CompartirViaje').then(module => ({ default: module.CompartirViaje })));
 const ViajeCompartido = lazy(() => import('./components/pasajero/ViajeCompartido').then(module => ({ default: module.ViajeCompartido })));
@@ -133,6 +134,22 @@ function App() {
               element={
                 <ProtectedRoute rolesPermitidos={['pasajero']}>
                   <SolicitarViaje />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/pasajero/mandados"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero']}>
+                  <MandadoEnProgreso modo="solicitar" />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/mandado/:id"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero', 'chofer']}>
+                  <MandadoEnProgreso />
                 </ProtectedRoute>
               }
             />
@@ -263,6 +280,14 @@ function App() {
               element={
                 <ProtectedRoute rolesPermitidos={['chofer']}>
                   <SolicitudesDisponibles />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/chofer/mandados-disponibles"
+              element={
+                <ProtectedRoute rolesPermitidos={['chofer']}>
+                  <MandadoEnProgreso modo="disponibles" />
                 </ProtectedRoute>
               }
             />

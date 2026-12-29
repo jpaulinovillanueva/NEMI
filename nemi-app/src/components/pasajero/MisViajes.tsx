@@ -5,13 +5,15 @@ import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
-import type { Viaje } from '../../types/database';
+import { mandadoService } from '../../services/mandado';
+import type { Mandado, Viaje } from '../../types/database';
 
 export const MisViajesPasajero: React.FC = () => {
   const navigate = useNavigate();
   const { usuario } = useAuth();
   const perfil = useAuthStore(state => state.perfil);
   const [viajes, setViajes] = useState<Viaje[]>([]);
+  const [mandados, setMandados] = useState<Mandado[]>([]);
   const [filtro, setFiltro] = useState<'todos' | 'completados' | 'cancelados'>('todos');
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +46,13 @@ export const MisViajesPasajero: React.FC = () => {
 
       if (err) throw err;
       setViajes(data || []);
+
+      const allMandates = await mandadoService.listarCliente(perfil.id);
+      setMandados(allMandates.filter(mandate => {
+        if (filtro === 'completados') return mandate.estado === 'entregado';
+        if (filtro === 'cancelados') return mandate.estado === 'cancelado';
+        return ['entregado', 'cancelado'].includes(mandate.estado);
+      }));
     } catch (err) {
       console.error('Error cargando viajes:', err);
       setError('Error al cargar viajes. Intenta de nuevo.');
@@ -150,6 +159,39 @@ export const MisViajesPasajero: React.FC = () => {
                     </p>
                   </div>
                 )}
+
+                <section className="space-y-3">
+                  <h2 className="text-xl font-bold text-green-900">Mis mandados</h2>
+                  {mandados.length === 0 ? (
+                    <EmptyState titulo="Sin mandados" mensaje={`No hay mandados ${filtro === 'todos' ? '' : filtro}.`} />
+                  ) : mandados.map(mandado => (
+                    <button
+                      type="button"
+                      key={mandado.id}
+                      onClick={() => navigate(`/mandado/${mandado.id}`)}
+                      className="w-full rounded-lg border-l-4 border-emerald-700 bg-white p-4 text-left shadow"
+                    >
+                      <span className="flex items-start justify-between gap-3">
+                        <span>
+                          <span className="block font-bold text-gray-800">{mandado.descripcion}</span>
+                          <span className="block text-sm text-gray-600">
+                            Servicio {mandado.precio_mandado === null ? 'por confirmar' : `$${Number(mandado.precio_mandado).toFixed(2)}`}
+                            {mandado.monto_mercancia_confirmado !== null
+                              ? ` · mercancía ${Number(mandado.monto_mercancia_confirmado).toFixed(2)} (separada)`
+                              : ''}
+                          </span>
+                        </span>
+                        <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900">
+                          {mandado.estado === 'entregado' && mandado.pago_mandado_estado === 'pagado'
+                            ? 'Entregado y pagado'
+                            : mandado.estado === 'entregado'
+                              ? 'Entregado · sin pago'
+                              : 'Cancelado'}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </section>
               </div>
             ))}
           </div>

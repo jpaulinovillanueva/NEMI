@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../src/stores';
 
-const { hooksMock, supabaseMock, queryData } = vi.hoisted(() => ({
+const { hooksMock, supabaseMock, queryData, mandadoServiceMock } = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -17,10 +17,15 @@ const { hooksMock, supabaseMock, queryData } = vi.hoisted(() => ({
     single: {} as Record<string, unknown>,
     lists: {} as Record<string, unknown[]>,
   },
+  mandadoServiceMock: {
+    listarTransferenciasComercio: vi.fn(),
+    confirmarTransferencia: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../../src/services/mandado', () => ({ mandadoService: mandadoServiceMock }));
 
 import { ChoferDashboard } from '../../src/components/chofer/Dashboard';
 import { ComercialoDashboard } from '../../src/components/comercio/Dashboard';
@@ -140,6 +145,8 @@ beforeEach(() => {
     };
     return builder;
   });
+  mandadoServiceMock.listarTransferenciasComercio.mockResolvedValue([]);
+  mandadoServiceMock.confirmarTransferencia.mockResolvedValue({});
 });
 
 describe('dashboards por rol', () => {

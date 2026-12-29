@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../src/stores';
 
-const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock } = vi.hoisted(() => ({
+const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock, mandadoServiceMock } = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -14,17 +14,25 @@ const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock } = vi.ho
     rpc: vi.fn(),
   },
   viajeServiceMock: {
+    obtenerZonas: vi.fn(),
     obtenerSolicitudesPendientes: vi.fn(),
     obtenerRangoPrecio: vi.fn(),
     proponerPrecio: vi.fn(),
   },
   comisionServiceMock: { obtenerResumen: vi.fn() },
+  mandadoServiceMock: {
+    obtenerConfiguracion: vi.fn(),
+    listarChofer: vi.fn(),
+    listarDisponibles: vi.fn(),
+    obtenerPrecioSugerido: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 vi.mock('../../src/services/viaje', () => ({ viajeService: viajeServiceMock }));
 vi.mock('../../src/services/comision', () => ({ comisionService: comisionServiceMock }));
+vi.mock('../../src/services/mandado', () => ({ mandadoService: mandadoServiceMock }));
 
 import { SolicitudesDisponibles } from '../../src/components/chofer/SolicitudesDisponibles';
 import { RegistroVehiculo } from '../../src/components/chofer/RegistroVehiculo';
@@ -34,6 +42,7 @@ import { CalificarPasajero } from '../../src/components/chofer/CalificarPasajero
 import { CerrarTurno } from '../../src/components/chofer/CerrarTurno';
 import { HistorialChofer } from '../../src/components/chofer/HistorialChofer';
 import { ViajeEnProgreso } from '../../src/components/chofer/ViajeEnProgreso';
+import { MandadoEnProgreso } from '../../src/components/common/MandadoEnProgreso';
 import { queuePostgrestResponses } from '../helpers/postgrest-mock';
 
 const ok = (data: unknown = null) => ({ data, error: null });
@@ -97,6 +106,10 @@ beforeEach(() => {
   });
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'driver-1' } });
   viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([]);
+  viajeServiceMock.obtenerZonas.mockResolvedValue([
+    { id: 'zone-origin', nombre: 'Centro' },
+    { id: 'zone-destination', nombre: 'Clínica' },
+  ]);
   viajeServiceMock.obtenerRangoPrecio.mockResolvedValue({
     cantidad_observaciones: 0,
     mediana: null,
@@ -120,6 +133,16 @@ beforeEach(() => {
     simulacion_activa: true,
     configuracion_disponible: true,
   });
+  mandadoServiceMock.obtenerConfiguracion.mockResolvedValue({
+    permitir_mandados: true,
+    permitir_compra_adelanto: true,
+    permitir_compra_chofer: true,
+    permitir_transferencia_comercio: true,
+    monto_maximo_compra_chofer: 500,
+  });
+  mandadoServiceMock.listarChofer.mockResolvedValue([]);
+  mandadoServiceMock.listarDisponibles.mockResolvedValue([]);
+  mandadoServiceMock.obtenerPrecioSugerido.mockResolvedValue({ observaciones: 0, mediana: null });
   useAuthStore.getState().setRegionId('region-jona');
 });
 
@@ -131,6 +154,37 @@ describe('SolicitudesDisponibles', () => {
     expect(screen.getByText(/El precio lo propones por plaza/)).toBeInTheDocument();
     expect(screen.getByText(/Cuota Nemi de este viaje/)).toBeInTheDocument();
     expect(viajeServiceMock.obtenerSolicitudesPendientes).toHaveBeenCalledWith('region-jona');
+  });
+
+  describe('MandadoEnProgreso', () => {
+    it('muestra solicitudes de mandado con precio sugerido sin dirección ni contacto del cliente', async () => {
+      mandadoServiceMock.listarDisponibles.mockResolvedValue([{
+        id: 'mandado-1',
+        region_id: 'region-jona',
+        zona_origen_id: 'zone-origin',
+        zona_destino_id: 'zone-destination',
+        tipo_mandado: 'compra_chofer',
+        descripcion: 'Compra de gas',
+        pago_mercancia_metodo: 'chofer_pone',
+        monto_mercancia_estimado: 250,
+        comercio_nombre: 'Comercio fixture',
+        monto_maximo_compra_chofer: 500,
+        solicitado_en: '2026-12-01T10:00:00Z',
+      }]);
+      mandadoServiceMock.obtenerPrecioSugerido.mockResolvedValue({ observaciones: 4, mediana: null });
+      queuePostgrestResponses(supabaseMock, [ok({ id: 'driver-role-1' })]);
+      renderAt(
+        '/chofer/mandados-disponibles',
+        <MandadoEnProgreso modo="disponibles" />,
+      );
+
+      expect(await screen.findByText('Compra de gas')).toBeInTheDocument();
+      expect(screen.getByText('Centro → Clínica')).toBeInTheDocument();
+      expect(screen.getByText(/Mercancía estimada: \$250\.00/)).toBeInTheDocument();
+      expect(screen.getByText(/4 de 10 mandados entregados y pagados/)).toBeInTheDocument();
+      expect(screen.queryByText(/5550100/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Punto de recolección/)).not.toBeInTheDocument();
+    });
   });
 
   it('muestra la mediana como sugerencia editable y propone el total por plazas ocupadas', async () => {
@@ -249,6 +303,7 @@ describe('TurnoChofer', () => {
     sessionStorage.setItem('vehiculoSeleccionado', vehicle.id);
     const postgrest = queuePostgrestResponses(supabaseMock, [
       ok({ id: 'driver-role-1' }),
+      ok({ region_id: 'region-jona' }),
       ok(vehicle),
       ok(null),
       ok(null),
@@ -270,6 +325,33 @@ describe('TurnoChofer', () => {
     });
     expect(insert?.args[0]).toHaveProperty('inicio');
     expect(insert?.args[0]).not.toHaveProperty('usuario_id');
+  });
+
+  it('permite iniciar un turno dedicado a mandados sin ofrecer pasajeros', async () => {
+    sessionStorage.setItem('vehiculoSeleccionado', vehicle.id);
+    const postgrest = queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok({ region_id: 'region-jona' }),
+      ok(vehicle),
+      ok(null),
+      ok(null),
+      ok({ id: 'shift-mandados', estado: 'activo', inicio: '2026-11-30T12:00:00Z' }),
+    ]);
+    const user = userEvent.setup();
+    renderAt('/chofer/turno', <TurnoChofer />);
+
+    await screen.findByRole('checkbox', { name: 'Pasajeros' });
+    await user.click(screen.getByRole('checkbox', { name: 'Pasajeros' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Mandados' }));
+    await user.click(screen.getByRole('button', { name: '🟢 Iniciar Turno' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar' }));
+
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/chofer/dashboard'));
+    const insert = postgrest.calls.find(call => call.table === 'turnos_chofer' && call.method === 'insert');
+    expect(insert?.args[0]).toMatchObject({
+      acepta_pasajeros: false,
+      acepta_mandados: true,
+    });
   });
 });
 
@@ -325,10 +407,13 @@ describe('CerrarTurno', () => {
       ok({ id: 'driver-role-1' }),
       ok({ id: 'shift-1', inicio: '2026-11-30T12:00:00Z' }),
       ok([{ id: 'ride-1' }]),
+      ok([]),
+      ok([]),
+      ok([]),
     ]);
     renderAt('/chofer/cerrar-turno', <CerrarTurno />);
 
-    expect(await screen.findByText('Finaliza o cancela el viaje activo antes de cerrar tu turno.'))
+    expect(await screen.findByText('Finaliza o cancela el viaje o mandado activo antes de cerrar tu turno.'))
       .toHaveAttribute('role', 'status');
     expect(screen.getByRole('button', { name: '⏹️ Confirmar Cierre de Turno' })).toBeDisabled();
   });
@@ -338,7 +423,10 @@ describe('CerrarTurno', () => {
       ok({ id: 'driver-role-1' }),
       ok({ id: 'shift-1', inicio: '2026-11-30T12:00:00Z' }),
       ok([]),
+      ok([]),
       ok([{ tarifa_chofer: 80, calificacion_chofer: 5 }]),
+      ok([]),
+      ok([]),
       ok([]),
       ok(null),
     ]);

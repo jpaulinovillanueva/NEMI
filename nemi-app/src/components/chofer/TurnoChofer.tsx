@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { mandadoService } from '../../services/mandado';
+import type { ConfiguracionMandados } from '../../types/database';
 import { NavBar } from '../common/NavBar';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { Loading } from '../common/States';
@@ -19,6 +21,8 @@ interface TurnoActivo {
   id: string;
   estado: string;
   inicio: string;
+  acepta_pasajeros: boolean;
+  acepta_mandados: boolean;
 }
 
 export const TurnoChofer: React.FC = () => {
@@ -32,10 +36,15 @@ export const TurnoChofer: React.FC = () => {
   const [iniciando, setIniciando] = useState(false);
   const [error, setError] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
+  const [serviciosError, setServiciosError] = useState('');
+  const [mandadosPermitidos, setMandadosPermitidos] = useState(false);
+  const [aceptaPasajeros, setAceptaPasajeros] = useState(true);
+  const [aceptaMandados, setAceptaMandados] = useState(false);
 
   const cargarDatos = useCallback(async () => {
     try {
       setError('');
+      setServiciosError('');
 
       // Obtener vehículo seleccionado
       const vehiculoId = sessionStorage.getItem('vehiculoSeleccionado');
@@ -53,6 +62,22 @@ export const TurnoChofer: React.FC = () => {
         .single();
       if (driverError) throw driverError;
       setChoferId(chofer.id);
+
+      const { data: perfil, error: profileError } = await supabase
+        .from('perfiles')
+        .select('region_id')
+        .eq('id', usuarioId)
+        .single();
+      if (profileError) throw profileError;
+      try {
+        const configuracion: ConfiguracionMandados = await mandadoService.obtenerConfiguracion(perfil.region_id);
+        setMandadosPermitidos(configuracion.permitir_mandados);
+      } catch (configError) {
+        setMandadosPermitidos(false);
+        setServiciosError(configError instanceof Error
+          ? configError.message
+          : 'No se pudo consultar la configuración regional de mandados.');
+      }
 
       const { data: vehiculoData, error: vehicleError } = await supabase
         .from('vehiculos')
@@ -75,6 +100,10 @@ export const TurnoChofer: React.FC = () => {
       if (turnError) throw turnError;
 
       setTurnoActivo(turno || null);
+      if (turno) {
+        setAceptaPasajeros(turno.acepta_pasajeros);
+        setAceptaMandados(turno.acepta_mandados);
+      }
     } catch (err) {
       console.error('Error cargando datos:', err);
       setError(err instanceof Error ? err.message : 'Error cargando datos');
@@ -111,6 +140,12 @@ export const TurnoChofer: React.FC = () => {
       if (turnoExistente) {
         throw new Error('Ya tienes un turno activo');
       }
+      if (!aceptaPasajeros && !aceptaMandados) {
+        throw new Error('Selecciona al menos un tipo de servicio para iniciar el turno.');
+      }
+      if (aceptaMandados && !mandadosPermitidos) {
+        throw new Error('Los mandados no están habilitados en la configuración de tu región.');
+      }
 
       // Crear turno atómico
       const { data: turnoCreado, error: turnoError } = await supabase
@@ -120,6 +155,8 @@ export const TurnoChofer: React.FC = () => {
           vehiculo_id: vehiculo.id,
           estado: 'activo',
           inicio: new Date().toISOString(),
+          acepta_pasajeros: aceptaPasajeros,
+          acepta_mandados: aceptaMandados,
         })
         .select()
         .single();
@@ -163,7 +200,12 @@ export const TurnoChofer: React.FC = () => {
               <span className="text-5xl animate-pulse">🟢</span>
               <div>
                 <h1 className="text-2xl font-bold text-green-900">Turno Activo</h1>
-                <p className="text-green-700">Estás disponible para aceptar viajes</p>
+                <p className="text-green-700">
+                  Aceptas: {[
+                    turnoActivo.acepta_pasajeros ? 'pasajeros' : null,
+                    turnoActivo.acepta_mandados ? 'mandados' : null,
+                  ].filter(Boolean).join(' y ')}
+                </p>
               </div>
             </div>
 
@@ -178,12 +220,22 @@ export const TurnoChofer: React.FC = () => {
 
           {/* Botones acciones */}
           <div className="space-y-3">
-            <button
-              onClick={() => navigate('/chofer/solicitudes-disponibles')}
-              className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-700 transition"
-            >
-              🔍 Ver Solicitudes Disponibles
-            </button>
+            {turnoActivo.acepta_pasajeros && (
+              <button
+                onClick={() => navigate('/chofer/solicitudes-disponibles')}
+                className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-700 transition"
+              >
+                🔍 Ver solicitudes de pasajeros
+              </button>
+            )}
+            {turnoActivo.acepta_mandados && (
+              <button
+                onClick={() => navigate('/chofer/mandados-disponibles')}
+                className="w-full bg-emerald-700 text-white font-bold py-3 rounded-lg hover:bg-emerald-800 transition"
+              >
+                📦 Ver mandados disponibles
+              </button>
+            )}
 
             <button
               onClick={() => navigate('/chofer/turno/cierre')}
@@ -213,7 +265,7 @@ export const TurnoChofer: React.FC = () => {
         {/* Header */}
         <div className="bg-white rounded-lg shadow-md p-6">
           <h1 className="text-3xl font-bold text-green-900 mb-2">¿Listo para trabajar?</h1>
-          <p className="text-gray-600">Inicia tu turno para comenzar a aceptar viajes</p>
+          <p className="text-gray-600">Elige qué servicios aceptas durante este turno.</p>
         </div>
 
         {error && (
@@ -221,6 +273,38 @@ export const TurnoChofer: React.FC = () => {
             <p className="text-red-700 font-semibold">❌ {error}</p>
           </div>
         )}
+        {serviciosError && (
+          <p role="status" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Mandados no disponibles: {serviciosError}
+          </p>
+        )}
+
+        <fieldset className="space-y-3 rounded-lg bg-white p-5 shadow-md">
+          <legend className="px-1 text-lg font-bold text-green-900">Servicios que aceptas</legend>
+          <label className="flex items-center gap-3 rounded border p-4 text-base font-semibold">
+            <input
+              type="checkbox"
+              checked={aceptaPasajeros}
+              onChange={event => setAceptaPasajeros(event.target.checked)}
+              className="h-5 w-5"
+            />
+            Pasajeros
+          </label>
+          <label className={`flex items-center gap-3 rounded border p-4 text-base font-semibold ${!mandadosPermitidos ? 'opacity-60' : ''}`}>
+            <input
+              type="checkbox"
+              checked={aceptaMandados}
+              onChange={event => setAceptaMandados(event.target.checked)}
+              disabled={!mandadosPermitidos}
+              className="h-5 w-5"
+            />
+            Mandados
+            {!mandadosPermitidos && <span className="text-sm font-normal">No habilitados en esta región</span>}
+          </label>
+          {!aceptaPasajeros && !aceptaMandados && (
+            <p role="alert" className="text-sm text-red-700">Debes aceptar al menos un tipo de servicio.</p>
+          )}
+        </fieldset>
 
         {/* Información de vehículo */}
         <div className="bg-white rounded-lg shadow-md p-6 space-y-4">

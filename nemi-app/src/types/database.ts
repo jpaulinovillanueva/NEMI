@@ -59,9 +59,131 @@ export interface TurnoChofer {
   inicio: string;
   fin: string | null;
   estado: 'activo' | 'cerrado';
+  acepta_pasajeros: boolean;
+  acepta_mandados: boolean;
   ubicacion_inicio: { lat: number; lng: number } | null;
   creado_en: string;
   actualizado_en: string;
+}
+
+export type TipoMandado = 'solo_llevar' | 'compra_adelanto' | 'compra_chofer';
+export type MetodoPagoMercancia =
+  | 'no_aplica'
+  | 'transferencia_comercio'
+  | 'efectivo_adelantado'
+  | 'chofer_pone';
+export type EstadoMandado =
+  | 'solicitado'
+  | 'precio_propuesto'
+  | 'aceptado'
+  | 'recogido'
+  | 'en_camino'
+  | 'entregado'
+  | 'cancelado'
+  | 'rechazado';
+
+export interface Mandado {
+  id: string;
+  region_id: string;
+  cliente_id: string;
+  chofer_id: string | null;
+  chofer_propuesto_id: string | null;
+  vehiculo_id: string | null;
+  turno_id: string | null;
+  tipo_mandado: TipoMandado;
+  descripcion: string;
+  zona_origen_id: string;
+  origen_lat: number;
+  origen_lng: number;
+  origen_referencia: string;
+  zona_destino_id: string;
+  destino_lat: number;
+  destino_lng: number;
+  destino_referencia: string;
+  comercio_id: string | null;
+  comercio_nombre: string | null;
+  precio_mandado: number | null;
+  metodo_pago_mandado: 'efectivo';
+  pago_mercancia_metodo: MetodoPagoMercancia;
+  monto_mercancia_estimado: number | null;
+  monto_mercancia_confirmado: number | null;
+  monto_adelantado: number | null;
+  cambio_entregado: number;
+  pago_mercancia_estado:
+    | 'no_aplica'
+    | 'pendiente'
+    | 'declarado_por_cliente'
+    | 'confirmado_por_comercio'
+    | 'recibido_por_chofer'
+    | 'pagado_al_entregar';
+  pago_mandado_estado: 'pendiente' | 'pagado' | 'no_pagado';
+  compra_estado: 'no_aplica' | 'por_comprar' | 'esperando_confirmacion' | 'comprado';
+  estado: EstadoMandado;
+  foto_carga_url: string | null;
+  foto_ticket_url: string | null;
+  foto_entrega_url: string | null;
+  motivo_pago_pendiente: string | null;
+  idempotency_key: string;
+  solicitado_en: string;
+  precio_propuesto_en: string | null;
+  aceptado_en: string | null;
+  transferencia_confirmada_en: string | null;
+  adelanto_recibido_en: string | null;
+  monto_compra_confirmado_en: string | null;
+  compra_confirmada_en: string | null;
+  mercancia_confirmada_chofer_en: string | null;
+  recogido_en: string | null;
+  en_camino_en: string | null;
+  entregado_en: string | null;
+  cancelado_en: string | null;
+  cancelado_por: string | null;
+  motivo_cancelacion: string | null;
+  motivo_rechazo: string | null;
+  creado_en: string;
+  actualizado_en: string;
+}
+
+export interface MandadoDisponible {
+  id: string;
+  region_id: string;
+  zona_origen_id: string;
+  zona_destino_id: string;
+  tipo_mandado: TipoMandado;
+  descripcion: string;
+  pago_mercancia_metodo: MetodoPagoMercancia;
+  monto_mercancia_estimado: number | null;
+  comercio_nombre: string | null;
+  monto_maximo_compra_chofer: number;
+  solicitado_en: string;
+}
+
+export interface ConfiguracionMandados {
+  permitir_mandados: boolean;
+  permitir_compra_adelanto: boolean;
+  permitir_compra_chofer: boolean;
+  permitir_transferencia_comercio: boolean;
+  monto_maximo_compra_chofer: number;
+}
+
+export interface ComercioMandado {
+  id: string;
+  nombre: string;
+  direccion: string;
+}
+
+export interface TransferenciaMandadoComercio {
+  id: string;
+  descripcion: string;
+  monto_mercancia_estimado: number;
+  monto_mercancia_confirmado: number | null;
+  pago_mercancia_estado: Mandado['pago_mercancia_estado'];
+  estado: EstadoMandado;
+  creado_en: string;
+}
+
+export interface PrecioSugeridoMandado {
+  observaciones: number;
+  mediana: number | null;
 }
 
 export interface SolicitudViaje {

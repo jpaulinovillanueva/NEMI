@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../src/stores';
 
-const { hooksMock, realtimeMock, supabaseMock } = vi.hoisted(() => ({
+const { hooksMock, realtimeMock, supabaseMock, mandadoServiceMock } = vi.hoisted(() => ({
   hooksMock: {
     useAuth: vi.fn(),
   },
@@ -16,10 +16,14 @@ const { hooksMock, realtimeMock, supabaseMock } = vi.hoisted(() => ({
     from: vi.fn(),
     channel: vi.fn(),
   },
+  mandadoServiceMock: {
+    listarCliente: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/hooks', () => hooksMock);
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../../src/services/mandado', () => ({ mandadoService: mandadoServiceMock }));
 
 import { MisViajesPasajero } from '../../src/components/pasajero/MisViajes';
 import { ViajeActivo } from '../../src/components/pasajero/ViajeActivo';
@@ -107,6 +111,7 @@ beforeEach(() => {
     actualizado_en: '2026-01-01T00:00:00Z',
   });
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'passenger-1' } });
+  mandadoServiceMock.listarCliente.mockResolvedValue([]);
 });
 
 describe('MisViajesPasajero', () => {
