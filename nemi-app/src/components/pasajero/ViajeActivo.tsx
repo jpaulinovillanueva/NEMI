@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from '../../hooks';
+import { notificationService } from '../../services/notifications/notification';
 import { viajeService, type IdentidadChoferViaje } from '../../services/viaje';
 import type { Viaje } from '../../types/database';
 import { NavBar } from '../common/NavBar';
@@ -44,6 +45,18 @@ function describirError(error: unknown) {
   return 'No se pudo actualizar la información del viaje. Intenta de nuevo.';
 }
 
+function registrarAvisoDeViaje(
+  perfilId: string,
+  tipo: 'chofer_asignado' | 'chofer_llego',
+  viajeId: string,
+) {
+  try {
+    notificationService.registrarAvisoLocal(perfilId, 'pasajero', tipo, viajeId);
+  } catch (error) {
+    console.warn('No se pudo mostrar el aviso del viaje:', error);
+  }
+}
+
 export const ViajeActivo: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -75,7 +88,19 @@ export const ViajeActivo: React.FC = () => {
         return false;
       }
 
+      const viajeAnterior = viajeActual.current;
       viajeActual.current = resultado;
+      if (
+        viajeAnterior?.pasajero_id === usuarioId
+        && resultado.pasajero_id === usuarioId
+      ) {
+        if (!viajeAnterior.chofer_id && resultado.chofer_id) {
+          registrarAvisoDeViaje(usuarioId, 'chofer_asignado', resultado.id);
+        }
+        if (viajeAnterior.estado !== 'llegue' && resultado.estado === 'llegue') {
+          registrarAvisoDeViaje(usuarioId, 'chofer_llego', resultado.id);
+        }
+      }
       setViaje(resultado);
       setError(null);
       if (resultado.chofer_id) {

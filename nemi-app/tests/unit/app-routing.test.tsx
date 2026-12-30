@@ -14,6 +14,10 @@ const { hooksMock, authServiceMock, notificationServiceMock, offlineMock, syncMo
   notificationServiceMock: {
     inicializarNotificaciones: vi.fn(),
     obtenerHistorial: vi.fn(),
+    obtenerEstadoPermisoNavegador: vi.fn(() => 'no_disponible'),
+    obtenerHistorialLocal: vi.fn(() => []),
+    solicitarPermisoNavegador: vi.fn(),
+    marcarAvisoLocalComoLeido: vi.fn(),
   },
   offlineMock: {
     inicializar: vi.fn(),

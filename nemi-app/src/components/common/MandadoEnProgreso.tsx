@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
@@ -9,6 +9,7 @@ import {
   type CalificacionMandado,
   type ReferenciaClienteMandado,
 } from '../../services/mandado';
+import { notificationService } from '../../services/notifications/notification';
 import { comisionService, type ResumenComision } from '../../services/comision';
 import { LugaresGuardados, useLugaresGuardados } from './LugaresGuardados';
 import type {
@@ -77,6 +78,7 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   const [config, setConfig] = useState<ConfiguracionMandados | null>(null);
   const [comercios, setComercios] = useState<ComercioMandado[]>([]);
   const [mandadosDisponibles, setMandadosDisponibles] = useState<MandadoDisponible[]>([]);
+  const mandadosConocidos = useRef<{ perfilId: string; ids: Set<string> } | null>(null);
   const [referenciasCliente, setReferenciasCliente] = useState<Record<string, ReferenciaClienteMandado>>({});
   const [referenciasCargando, setReferenciasCargando] = useState<Record<string, boolean>>({});
   const [resumenComision, setResumenComision] = useState<ResumenComision | null>(null);
@@ -166,6 +168,20 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
         supabase.from('choferes').select('id').eq('perfil_id', perfil.id).single(),
       ]);
       if (driver.error) throw driver.error;
+      const conocidos = mandadosConocidos.current;
+      const idsConocidos = conocidos?.perfilId === perfil.id ? conocidos.ids : new Set<string>();
+      const mandadosNuevos = conocidos?.perfilId === perfil.id
+        ? available.filter(request => !idsConocidos.has(request.id))
+        : [];
+      for (const request of available) idsConocidos.add(request.id);
+      mandadosConocidos.current = { perfilId: perfil.id, ids: idsConocidos };
+      for (const request of mandadosNuevos) {
+        try {
+          notificationService.registrarAvisoLocal(perfil.id, 'chofer', 'nuevo_mandado', request.id);
+        } catch (caught) {
+          console.warn('No se pudo mostrar el aviso de mandado nuevo:', caught);
+        }
+      }
       setMandadosDisponibles(available);
       setZonas(zones);
       setChoferId(driver.data.id);

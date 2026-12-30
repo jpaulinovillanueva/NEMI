@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAuthStore } from '../../src/stores';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore, useNotificacionStore } from '../../src/stores';
 
 const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock, mandadoServiceMock } = vi.hoisted(() => ({
   hooksMock: {
@@ -91,9 +91,23 @@ function renderAt(path: string, page: ReactNode, route = path) {
   );
 }
 
+function interceptInterval(periodMs: number) {
+  let callback: (() => void) | null = null;
+  vi.spyOn(window, 'setInterval').mockImplementation((handler, timeout) => {
+    if (timeout === periodMs && typeof handler === 'function') callback = handler;
+    return 0;
+  });
+  return () => {
+    if (!callback) throw new Error(`No se registró el intervalo de ${periodMs} ms.`);
+    callback();
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  window.localStorage.clear();
+  useNotificacionStore.getState().limpiar();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   useAuthStore.getState().limpiar();
   useAuthStore.getState().setPerfil({
@@ -153,6 +167,10 @@ beforeEach(() => {
   useAuthStore.getState().setRegionId('region-jona');
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('SolicitudesDisponibles', () => {
   it('muestra estado vacío cuando no hay solicitudes recientes', async () => {
     renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
@@ -161,6 +179,30 @@ describe('SolicitudesDisponibles', () => {
     expect(screen.getByText(/El precio lo propones por plaza/)).toBeInTheDocument();
     expect(screen.getByText(/Cuota Nemi de este viaje/)).toBeInTheDocument();
     expect(viajeServiceMock.obtenerSolicitudesPendientes).toHaveBeenCalledWith('region-jona');
+  });
+
+  it('avisa al chofer de un viaje nuevo solo con turno activo', async () => {
+    const actualizarSolicitudes = interceptInterval(5000);
+    viajeServiceMock.obtenerSolicitudesPendientes
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([request]);
+    renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
+
+    expect(await screen.findByRole('heading', { name: 'Sin solicitudes' })).toBeInTheDocument();
+    queuePostgrestResponses(supabaseMock, [
+      ok({ id: 'driver-role-1' }),
+      ok({ id: 'shift-1', vehiculo_id: 'vehicle-1' }),
+      ok({ tipo: 'mototaxi' }),
+    ]);
+    act(() => actualizarSolicitudes());
+
+    await waitFor(() => expect(useNotificacionStore.getState().notificaciones).toEqual([
+      expect.objectContaining({
+        usuario_id: 'driver-1',
+        tipo: 'nueva_solicitud',
+        deep_link: '/chofer/solicitudes-disponibles',
+      }),
+    ]));
   });
 
   describe('MandadoEnProgreso', () => {
@@ -191,6 +233,39 @@ describe('SolicitudesDisponibles', () => {
       expect(screen.getByText(/4 de 10 mandados entregados y pagados/)).toBeInTheDocument();
       expect(screen.queryByText(/5550100/)).not.toBeInTheDocument();
       expect(screen.queryByText(/Punto de recolección/)).not.toBeInTheDocument();
+    });
+
+    it('avisa de un mandado nuevo después de cargar la lista elegible', async () => {
+      const actualizarMandados = interceptInterval(7000);
+      mandadoServiceMock.listarDisponibles
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{
+          id: 'mandado-new',
+          region_id: 'region-jona',
+          zona_origen_id: 'zone-origin',
+          zona_destino_id: 'zone-destination',
+          tipo_mandado: 'solo_llevar',
+          descripcion: 'Sobre para recoger',
+          pago_mercancia_metodo: 'efectivo_adelantado',
+          monto_mercancia_estimado: null,
+          comercio_nombre: null,
+          monto_maximo_compra_chofer: 500,
+          solicitado_en: '2026-12-01T10:00:00Z',
+        }]);
+      queuePostgrestResponses(supabaseMock, [ok({ id: 'driver-role-1' })]);
+      renderAt('/chofer/mandados-disponibles', <MandadoEnProgreso modo="disponibles" />);
+
+      expect(await screen.findByRole('heading', { name: 'Sin mandados' })).toBeInTheDocument();
+      queuePostgrestResponses(supabaseMock, [ok({ id: 'driver-role-1' })]);
+      act(() => actualizarMandados());
+
+      await waitFor(() => expect(useNotificacionStore.getState().notificaciones).toEqual([
+        expect.objectContaining({
+          usuario_id: 'driver-1',
+          tipo: 'nuevo_mandado',
+          deep_link: '/chofer/mandados-disponibles',
+        }),
+      ]));
     });
   });
 
@@ -248,11 +323,71 @@ describe('SolicitudesDisponibles', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Proponer precio por plaza' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('No tienes un turno activo. Inicia turno antes de ofertar.');
     expect(viajeServiceMock.proponerPrecio).not.toHaveBeenCalled();
+    expect(useNotificacionStore.getState().notificaciones).toEqual([]);
     logError.mockRestore();
   });
 });
 
 describe('identidad del chofer para el pasajero', () => {
+  it('avisa al pasajero cuando asignan al chofer y cuando llega', async () => {
+    hooksMock.useAuth.mockReturnValue({ usuario: { id: 'passenger-1' } });
+    useAuthStore.getState().setPerfil({
+      id: 'passenger-1',
+      email: 'pasajero@nemi.test',
+      tipo_usuario: 'pasajero',
+      nombre: 'Pasajero',
+      telefono: '5550100',
+      foto_perfil: null,
+      activo: true,
+      region_id: 'region-jona',
+      creado_en: '2026-01-01T00:00:00Z',
+      actualizado_en: '2026-01-01T00:00:00Z',
+    });
+    let selectedTrip = {
+      id: 'ride-notifications',
+      estado: 'pendiente',
+      creado_en: '2026-12-01T10:00:00Z',
+      pasajero_id: 'passenger-1',
+      chofer_id: null as string | null,
+      turno_chofer_id: null,
+      vehiculo_id: null,
+      origen_referencia: 'Centro',
+      destino_referencia: 'Clínica',
+      distancia_km: 3.2,
+      tarifa_base: 15,
+      tarifa_por_km: 6,
+      tarifa_total: 34.2,
+      tarifa_chofer: 30,
+      tarifa_plataforma: 4.2,
+      total_acordado: 34.2,
+      regla_precio_version: 'pasajero_v1',
+      precio_por_pasajero: 34.2,
+      plazas_ocupadas: 1,
+      bebes_sin_plaza: 0,
+      actualizado_en: '2026-12-01T10:00:00Z',
+    };
+    let actualizarViaje: (() => void) | null = null;
+    viajeServiceMock.obtenerViajePasajero.mockImplementation(async () => selectedTrip);
+    viajeServiceMock.suscribirCambiosViaje.mockImplementation((_id, onChange) => {
+      actualizarViaje = onChange;
+      return { unsubscribe: vi.fn() };
+    });
+    renderAt('/pasajero/viaje/ride-notifications', <ViajeActivo />, '/pasajero/viaje/:id');
+
+    expect(await screen.findByText(/Buscando chofer/)).toBeInTheDocument();
+    expect(useNotificacionStore.getState().notificaciones).toEqual([]);
+
+    selectedTrip = { ...selectedTrip, estado: 'asignado', chofer_id: 'driver-role-1' };
+    await act(async () => actualizarViaje?.());
+    expect(await screen.findByText(/Chofer asignado/)).toBeInTheDocument();
+
+    selectedTrip = { ...selectedTrip, estado: 'llegue' };
+    await act(async () => actualizarViaje?.());
+    expect(await screen.findByText(/Chofer en el punto de origen/)).toBeInTheDocument();
+    expect(useNotificacionStore.getState().notificaciones.map(notification => notification.tipo))
+      .toEqual(['chofer_llego', 'chofer_asignado']);
+  });
+
   it('muestra foto, nombre, calificación y datos de vehículo reconocibles en su viaje asignado', async () => {
     hooksMock.useAuth.mockReturnValue({ usuario: { id: 'passenger-1' } });
     viajeServiceMock.obtenerViajePasajero.mockResolvedValue({

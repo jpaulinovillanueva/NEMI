@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { viajeService } from '../../services/viaje';
+import { notificationService } from '../../services/notifications/notification';
 import { comisionService, type ResumenComision } from '../../services/comision';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState } from '../common/States';
@@ -54,9 +55,10 @@ export const SolicitudesDisponibles: React.FC = () => {
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [ofertandoId, setOfertandoId] = useState<string | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
+  const solicitudesConocidas = useRef<{ perfilId: string; ids: Set<string> } | null>(null);
 
   const cargarSolicitudes = useCallback(async () => {
-    if (!perfil || !usuario) return;
+    if (!perfil || perfil.tipo_usuario !== 'chofer' || !usuario) return;
     if (!navigator.onLine) {
       setError('Sin conexión: las ofertas requieren conexión en tiempo real.');
       setCargando(false);
@@ -70,12 +72,24 @@ export const SolicitudesDisponibles: React.FC = () => {
       setSolicitudes(disponibles);
 
       if (disponibles.length === 0) {
+        const conocidas = solicitudesConocidas.current;
+        if (!conocidas || conocidas.perfilId !== perfil.id) {
+          solicitudesConocidas.current = { perfilId: perfil.id, ids: new Set() };
+        }
         setRangos({});
         setTipoVehiculoActivo(null);
         setChoferId(null);
         setTurnoActivoId(null);
         return;
       }
+
+      const conocidas = solicitudesConocidas.current;
+      const idsConocidos = conocidas?.perfilId === perfil.id ? conocidas.ids : new Set<string>();
+      const solicitudesNuevas = conocidas?.perfilId === perfil.id
+        ? disponibles.filter(solicitud => !idsConocidos.has(solicitud.id))
+        : [];
+      for (const solicitud of disponibles) idsConocidos.add(solicitud.id);
+      solicitudesConocidas.current = { perfilId: perfil.id, ids: idsConocidos };
 
       const { data: chofer, error: driverError } = await supabase
         .from('choferes')
@@ -109,6 +123,14 @@ export const SolicitudesDisponibles: React.FC = () => {
       if (vehicleError) throw vehicleError;
       if (!vehiculo?.tipo) throw new Error('No se pudo identificar el vehículo de tu turno activo.');
       setTipoVehiculoActivo(vehiculo.tipo);
+
+      for (const solicitud of solicitudesNuevas) {
+        try {
+          notificationService.registrarAvisoLocal(perfil.id, 'chofer', 'nueva_solicitud', solicitud.id);
+        } catch (caught) {
+          console.warn('No se pudo mostrar el aviso de viaje nuevo:', caught);
+        }
+      }
 
       const results = await Promise.all(disponibles.map(async solicitud => {
         if (!solicitud.zona_origen_id) {

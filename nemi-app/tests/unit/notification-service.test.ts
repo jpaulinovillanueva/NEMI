@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { supabaseMock } = vi.hoisted(() => ({
   supabaseMock: {
@@ -10,6 +10,7 @@ const { supabaseMock } = vi.hoisted(() => ({
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 
 import { notificationService } from '../../src/services/notifications/notification';
+import { useNotificacionStore } from '../../src/stores';
 import { queuePostgrestResponses } from '../helpers/postgrest-mock';
 
 const ok = (data: unknown = null) => ({ data, error: null });
@@ -17,9 +18,52 @@ const failed = (message: string, code = 'XX000') => ({ data: null, error: { mess
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
+  useNotificacionStore.getState().limpiar();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('notificationService local', () => {
+  it('guarda avisos locales por perfil, los publica y evita roles no autorizados', async () => {
+    const listener = vi.fn();
+    const vibrate = vi.fn();
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla Desktop', vibrate });
+    window.addEventListener('nemi:notification-arrived', listener);
+    const notification = notificationService.registrarAvisoLocal(
+      'profile-1',
+      'chofer',
+      'nuevo_mandado',
+    );
+
+    expect(notification.titulo).toBe('Nuevo mandado disponible');
+    expect(listener).toHaveBeenCalledOnce();
+    expect(vibrate).toHaveBeenCalledWith([140, 70, 140]);
+    expect(useNotificacionStore.getState().notificaciones).toContainEqual(notification);
+    expect(notificationService.obtenerHistorialLocal('profile-1')).toEqual([notification]);
+    expect(notificationService.obtenerHistorialLocal('profile-2')).toEqual([]);
+    expect(() => notificationService.registrarAvisoLocal(
+      'profile-1',
+      'comercio',
+      'nuevo_mandado',
+    )).toThrow('Este aviso no corresponde al tipo de cuenta.');
+
+    await expect(notificationService.inicializarNotificaciones('profile-1'))
+      .resolves.toEqual({ estado: 'pendiente_integracion' });
+    expect(supabaseMock.auth.getSession).not.toHaveBeenCalled();
+    window.removeEventListener('nemi:notification-arrived', listener);
+  });
+
+  it('solicita permiso del navegador únicamente a través de su método explícito', async () => {
+    const requestPermission = vi.fn().mockResolvedValue('granted');
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+
+    await expect(notificationService.solicitarPermisoNavegador()).resolves.toBe('permitido');
+    expect(requestPermission).toHaveBeenCalledOnce();
+  });
+
   it('registra tokens nuevos, renueva los existentes y rechaza duplicados ajenos', async () => {
     const newTokenCalls = queuePostgrestResponses(supabaseMock, [
       ok(null),

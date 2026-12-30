@@ -4,9 +4,12 @@ import {
   isFirebaseMessagingConfigured,
   isFirebaseMessagingSupported,
 } from '../../config/firebase';
+import { useNotificacionStore } from '../../stores';
+import type { HistorialNotificacion } from '../../types/database';
 
 export type NotificationInitialization =
   | { estado: 'no_configurado' }
+  | { estado: 'pendiente_integracion' }
   | { estado: 'no_soportado' }
   | { estado: 'permiso_pendiente' }
   | { estado: 'activo' }
@@ -14,6 +17,88 @@ export type NotificationInitialization =
   | { estado: 'error_definitivo'; mensaje: string };
 
 type Permission = 'default' | 'granted' | 'denied' | null;
+export type TipoAvisoLocal =
+  | 'nueva_solicitud'
+  | 'nuevo_mandado'
+  | 'chofer_asignado'
+  | 'chofer_llego';
+export type EstadoPermisoNavegador =
+  | 'pendiente'
+  | 'permitido'
+  | 'bloqueado'
+  | 'no_disponible';
+
+const LOCAL_HISTORY_LIMIT = 50;
+let audioContext: AudioContext | null = null;
+
+function esHistorialNotificacion(value: unknown): value is HistorialNotificacion {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string'
+    && typeof row.usuario_id === 'string'
+    && typeof row.titulo === 'string'
+    && typeof row.cuerpo === 'string'
+    && typeof row.tipo === 'string'
+    && (typeof row.viaje_id === 'string' || row.viaje_id === null)
+    && (typeof row.pedido_id === 'string' || row.pedido_id === null)
+    && (typeof row.incidencia_id === 'string' || row.incidencia_id === null)
+    && typeof row.leida === 'boolean'
+    && (typeof row.deep_link === 'string' || row.deep_link === null)
+    && typeof row.creado_en === 'string';
+}
+
+function localHistoryKey(profileId: string) {
+  return `nemi-notificaciones-local:${profileId}`;
+}
+
+function playNotificationTone() {
+  if (typeof window === 'undefined' || typeof window.AudioContext === 'undefined') return;
+  try {
+    audioContext ??= new window.AudioContext();
+    if (audioContext.state !== 'running') return;
+    const oscillator = audioContext.createOscillator();
+    const volume = audioContext.createGain();
+    oscillator.frequency.value = 880;
+    volume.gain.value = 0.12;
+    oscillator.connect(volume);
+    volume.connect(audioContext.destination);
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.18);
+  } catch (error) {
+    console.warn('No se pudo reproducir el sonido del aviso:', error);
+  }
+}
+
+function showBrowserNotification(notificacion: HistorialNotificacion) {
+  if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+    return;
+  }
+  try {
+    const browserNotification = new Notification(notificacion.titulo, {
+      body: notificacion.cuerpo,
+      tag: notificacion.id,
+    });
+    browserNotification.onclick = () => {
+      window.focus();
+      if (notificacion.deep_link) window.location.assign(notificacion.deep_link);
+    };
+  } catch (error) {
+    console.warn('No se pudo mostrar el aviso del navegador:', error);
+  }
+}
+
+function announceLocalNotification(notificacion: HistorialNotificacion) {
+  window.dispatchEvent(new CustomEvent('nemi:notification-arrived', { detail: notificacion }));
+  showBrowserNotification(notificacion);
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate([140, 70, 140]);
+    } catch (error) {
+      console.warn('No se pudo activar la vibración del aviso:', error);
+    }
+  }
+  playNotificationTone();
+}
 
 export interface NotificationInitializerDependencies {
   isLocalTestMode: () => boolean;
@@ -132,6 +217,126 @@ const initializer = createNotificationInitializer({
 
 export const notificationService = {
   ...initializer,
+
+  async inicializarNotificaciones(_perfilId: string): Promise<NotificationInitialization> {
+    return { estado: 'pendiente_integracion' };
+  },
+
+  async solicitarPermisoYActivar(_perfilId: string): Promise<NotificationInitialization> {
+    return { estado: 'pendiente_integracion' };
+  },
+
+  obtenerEstadoPermisoNavegador(): EstadoPermisoNavegador {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'no_disponible';
+    if (Notification.permission === 'granted') return 'permitido';
+    if (Notification.permission === 'denied') return 'bloqueado';
+    return 'pendiente';
+  },
+
+  async solicitarPermisoNavegador(): Promise<EstadoPermisoNavegador> {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'no_disponible';
+    if (Notification.permission === 'denied') return 'bloqueado';
+    if (Notification.permission === 'default') {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') return permission === 'denied' ? 'bloqueado' : 'pendiente';
+    }
+    if (typeof window.AudioContext !== 'undefined') {
+      try {
+        audioContext ??= new window.AudioContext();
+        if (audioContext.state === 'suspended') await audioContext.resume();
+      } catch (error) {
+        console.warn('No se pudo activar el sonido de avisos:', error);
+      }
+    }
+    return 'permitido';
+  },
+
+  obtenerHistorialLocal(perfilId: string): HistorialNotificacion[] {
+    if (typeof window === 'undefined') return [];
+    const serialized = window.localStorage.getItem(localHistoryKey(perfilId));
+    if (!serialized) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(serialized);
+    } catch {
+      throw new Error('El historial local de avisos no se pudo leer.');
+    }
+    if (!Array.isArray(parsed)
+      || !parsed.every(esHistorialNotificacion)
+      || parsed.some(notificacion => notificacion.usuario_id !== perfilId)) {
+      throw new Error('El historial local de avisos tiene un formato inválido.');
+    }
+    return parsed;
+  },
+
+  registrarAvisoLocal(
+    perfilId: string,
+    tipoUsuario: string,
+    tipo: TipoAvisoLocal,
+    entidadId?: string,
+  ): HistorialNotificacion {
+    if (!perfilId.trim()) throw new Error('El perfil es obligatorio para guardar avisos.');
+    const allowedTypes: Record<string, TipoAvisoLocal[]> = {
+      chofer: ['nueva_solicitud', 'nuevo_mandado'],
+      pasajero: ['chofer_asignado', 'chofer_llego'],
+    };
+    if (!allowedTypes[tipoUsuario]?.includes(tipo)) {
+      throw new Error('Este aviso no corresponde al tipo de cuenta.');
+    }
+
+    const message = this.obtenerMensajePorTipo(tipo, tipoUsuario);
+    const viajeId = tipo === 'chofer_asignado' || tipo === 'chofer_llego'
+      ? entidadId ?? null
+      : null;
+    const deepLink = tipo === 'nueva_solicitud'
+      ? '/chofer/solicitudes-disponibles'
+      : tipo === 'nuevo_mandado'
+        ? '/chofer/mandados-disponibles'
+        : viajeId
+          ? `/pasajero/viaje/${viajeId}`
+          : '/pasajero/viajes';
+    const notification: HistorialNotificacion = {
+      id: `local-${crypto.randomUUID()}`,
+      usuario_id: perfilId,
+      titulo: message.titulo,
+      cuerpo: message.cuerpo,
+      tipo,
+      viaje_id: viajeId,
+      pedido_id: null,
+      incidencia_id: null,
+      leida: false,
+      deep_link: deepLink,
+      creado_en: new Date().toISOString(),
+    };
+    const store = useNotificacionStore.getState();
+    const existingIds = new Set(store.notificaciones.map(item => item.id));
+    const history = this.obtenerHistorialLocal(perfilId);
+    try {
+      window.localStorage.setItem(
+        localHistoryKey(perfilId),
+        JSON.stringify([notification, ...history].slice(0, LOCAL_HISTORY_LIMIT)),
+      );
+    } catch (error) {
+      console.error('No se pudo guardar el historial local del aviso:', error);
+      throw new Error('No se pudo guardar el historial local del aviso.', { cause: error });
+    }
+    if (!existingIds.has(notification.id)) store.agregarNotificacion(notification);
+    announceLocalNotification(notification);
+    return notification;
+  },
+
+  marcarAvisoLocalComoLeido(perfilId: string, notificationId: string) {
+    const history = this.obtenerHistorialLocal(perfilId);
+    const updated = history.map(notification => notification.id === notificationId
+      ? { ...notification, leida: true }
+      : notification);
+    try {
+      window.localStorage.setItem(localHistoryKey(perfilId), JSON.stringify(updated));
+    } catch (error) {
+      console.error('No se pudo guardar el estado leído del aviso local:', error);
+      throw new Error('No se pudo guardar el estado leído del aviso local.', { cause: error });
+    }
+  },
 
   async registrarTokenDispositivo(perfilId: string, fcmToken: string, tipoDispositivo: 'android' | 'ios' | 'web') {
     if (!fcmToken.trim()) throw new Error('El token de notificaciones es obligatorio');
@@ -264,9 +469,9 @@ export const notificationService = {
 
   obtenerMensajePorTipo(tipo: string, tipoUsuario: string): { titulo: string; cuerpo: string } {
     const mensajesPasajero: Record<string, { titulo: string; cuerpo: string }> = {
-      chofer_asignado: { titulo: 'Chofer asignado', cuerpo: 'Tu viaje ha sido asignado' },
+      chofer_asignado: { titulo: 'Chofer asignado', cuerpo: 'Ya tienes chofer para el viaje. Revisa sus datos.' },
       chofer_en_camino: { titulo: 'En camino', cuerpo: 'Tu chofer viene hacia ti' },
-      chofer_llego: { titulo: 'Llegó', cuerpo: 'Tu chofer ha llegado al lugar' },
+      chofer_llego: { titulo: 'Tu chofer ya llegó', cuerpo: 'Ya llegó al punto de recogida. Puedes salir.' },
       viaje_iniciado: { titulo: 'Viaje iniciado', cuerpo: 'Tu viaje ha comenzado' },
       viaje_completado: { titulo: 'Viaje completado', cuerpo: 'Gracias por usar Nemi' },
       viaje_cancelado: { titulo: 'Viaje cancelado', cuerpo: 'Tu viaje ha sido cancelado' },
@@ -277,7 +482,8 @@ export const notificationService = {
       pedido_entregado: { titulo: 'Entregado', cuerpo: 'Gracias por tu pedido' },
     };
     const mensajesChofer: Record<string, { titulo: string; cuerpo: string }> = {
-      nueva_solicitud: { titulo: '¡Nueva solicitud!', cuerpo: 'Tienes una nueva solicitud de viaje' },
+      nueva_solicitud: { titulo: '¡Nueva solicitud!', cuerpo: 'Hay un viaje nuevo para que propongas precio.' },
+      nuevo_mandado: { titulo: 'Nuevo mandado disponible', cuerpo: 'Hay un mandado nuevo para que lo revises.' },
       pasajero_cancelo: { titulo: 'Cancelado', cuerpo: 'El pasajero canceló el viaje' },
       pedido_listo: { titulo: 'Pedido listo', cuerpo: 'Tu pedido está listo para recoger' },
     };
