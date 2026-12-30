@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { lugarGuardadoService, type LugarGuardadoInput } from '../../services/lugarGuardado';
+import { offlineDb } from '../../services/offline/database';
 import type { LugarGuardado, Zona } from '../../types/database';
 
 interface PuntoGuardado {
@@ -31,12 +32,14 @@ export function useLugaresGuardados(habilitado: boolean, usuarioId?: string) {
   const [lugares, setLugares] = useState<LugarGuardado[]>([]);
   const [cargando, setCargando] = useState(habilitado);
   const [error, setError] = useState<string | null>(null);
+  const [avisoOffline, setAvisoOffline] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    if (!habilitado) {
+    if (!habilitado || !usuarioId) {
       setLugares([]);
-      setError(null);
+      setError(habilitado ? 'Inicia sesión para consultar tus lugares guardados.' : null);
+      setAvisoOffline(null);
       setCargando(false);
       return () => {
         active = false;
@@ -45,16 +48,56 @@ export function useLugaresGuardados(habilitado: boolean, usuarioId?: string) {
 
     setCargando(true);
     setError(null);
-    void lugarGuardadoService.listar()
-      .then(savedPlaces => {
-        if (active) setLugares(savedPlaces);
-      })
-      .catch(caught => {
+    setAvisoOffline(null);
+    const cargar = async () => {
+      try {
+        if (!navigator.onLine) {
+          const cached = await offlineDb.obtenerColeccionUsuario<LugarGuardado[]>(
+            usuarioId,
+            'lugares_guardados',
+          );
+          if (!active) return;
+          if (cached === null) {
+            setError('Sin conexión. No hay lugares guardados en este dispositivo.');
+          } else {
+            setLugares(cached);
+          }
+          return;
+        }
+
+        try {
+          const savedPlaces = await lugarGuardadoService.listar();
+          if (!active) return;
+          setLugares(savedPlaces);
+          try {
+            await offlineDb.guardarColeccionUsuario(usuarioId, 'lugares_guardados', savedPlaces);
+            if (active) setAvisoOffline(null);
+          } catch (cacheError) {
+            console.error('Error guardando copia local de los lugares:', cacheError);
+            if (active) setAvisoOffline('Los lugares se cargaron, pero no se pudieron guardar para consultarlos sin conexión.');
+          }
+        } catch (caught) {
+          const message = mensajeError(caught);
+          const falloDeRed = !navigator.onLine || /network|fetch|connection|timeout/i.test(message);
+          if (!falloDeRed) throw caught;
+          const cached = await offlineDb.obtenerColeccionUsuario<LugarGuardado[]>(
+            usuarioId,
+            'lugares_guardados',
+          );
+          if (!active) return;
+          if (cached === null) {
+            setError('Sin conexión. No hay lugares guardados en este dispositivo.');
+          } else {
+            setLugares(cached);
+          }
+        }
+      } catch (caught) {
         if (active) setError(mensajeError(caught));
-      })
-      .finally(() => {
+      } finally {
         if (active) setCargando(false);
-      });
+      }
+    };
+    void cargar();
 
     return () => {
       active = false;
@@ -63,15 +106,25 @@ export function useLugaresGuardados(habilitado: boolean, usuarioId?: string) {
 
   const guardar = useCallback(async (input: LugarGuardadoInput) => {
     const savedPlace = await lugarGuardadoService.crear(input);
-    setLugares(current => [
+    const updatedPlaces = [
       savedPlace,
-      ...current.filter(place => place.id !== savedPlace.id),
-    ]);
+      ...lugares.filter(place => place.id !== savedPlace.id),
+    ];
+    setLugares(updatedPlaces);
     setError(null);
+    setAvisoOffline(null);
+    if (usuarioId) {
+      try {
+        await offlineDb.guardarColeccionUsuario(usuarioId, 'lugares_guardados', updatedPlaces);
+      } catch (cacheError) {
+        console.error('Error guardando el lugar en la copia local:', cacheError);
+        setAvisoOffline('El lugar se guardó en tu cuenta, pero no quedó disponible sin conexión.');
+      }
+    }
     return savedPlace;
-  }, []);
+  }, [lugares, usuarioId]);
 
-  return { lugares, cargando, error, guardar };
+  return { lugares, cargando, error, avisoOffline, guardar };
 }
 
 export const LugaresGuardados: React.FC<LugaresGuardadosProps> = ({

@@ -1,5 +1,8 @@
 import { supabase } from '../config/supabase';
+import { mandadoService, type CrearMandadoInput } from './mandado';
 import { offlineDb, type SyncQueueItem, type SyncQueueState } from './offline/database';
+import { viajeService, type CrearSolicitudViajeInput } from './viaje';
+import type { MetodoPagoMercancia, TipoMandado } from '../types/database';
 
 export type SyncError = { message: string; code?: string; status?: number };
 export const MAX_SYNC_ATTEMPTS = 5;
@@ -44,8 +47,122 @@ function errorMessage(error: unknown): SyncError {
   return { message: 'Error desconocido de sincronización' };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPoint(value: unknown): value is CrearSolicitudViajeInput['origen'] {
+  return isRecord(value)
+    && typeof value.lat === 'number'
+    && Number.isFinite(value.lat)
+    && typeof value.lng === 'number'
+    && Number.isFinite(value.lng)
+    && typeof value.referencia === 'string'
+    && Boolean(value.referencia.trim());
+}
+
+function nullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function nullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || typeof value === 'number' && Number.isFinite(value);
+}
+
+function isTipoMandado(value: unknown): value is TipoMandado {
+  return value === 'solo_llevar' || value === 'compra_adelanto' || value === 'compra_chofer';
+}
+
+function isMetodoPagoMercancia(value: unknown): value is MetodoPagoMercancia {
+  return value === 'no_aplica'
+    || value === 'transferencia_comercio'
+    || value === 'efectivo_adelantado'
+    || value === 'chofer_pone';
+}
+
+function viajeOfflineInput(data: Record<string, unknown>): Omit<CrearSolicitudViajeInput, 'idempotencyKey'> | null {
+  if (
+    typeof data.regionId !== 'string'
+    || typeof data.zonaOrigenId !== 'string'
+    || !(typeof data.zonaDestinoId === 'string' || data.zonaDestinoId === null)
+    || !isPoint(data.origen)
+    || !isPoint(data.destino)
+    || typeof data.plazasOcupadas !== 'number'
+    || !Number.isInteger(data.plazasOcupadas)
+    || typeof data.bebesSinPlaza !== 'number'
+    || !Number.isInteger(data.bebesSinPlaza)
+  ) return null;
+
+  return {
+    regionId: data.regionId,
+    zonaOrigenId: data.zonaOrigenId,
+    zonaDestinoId: data.zonaDestinoId,
+    origen: data.origen,
+    destino: data.destino,
+    plazasOcupadas: data.plazasOcupadas,
+    bebesSinPlaza: data.bebesSinPlaza,
+  };
+}
+
+function mandadoOfflineInput(data: Record<string, unknown>): Omit<CrearMandadoInput, 'idempotencyKey'> | null {
+  if (
+    typeof data.regionId !== 'string'
+    || typeof data.zonaOrigenId !== 'string'
+    || typeof data.zonaDestinoId !== 'string'
+    || !isPoint(data.origen)
+    || !isPoint(data.destino)
+    || !isTipoMandado(data.tipo)
+    || typeof data.descripcion !== 'string'
+    || !data.descripcion.trim()
+    || !isMetodoPagoMercancia(data.metodoMercancia)
+    || !nullableFiniteNumber(data.montoEstimado)
+    || !nullableString(data.comercioId)
+    || !nullableString(data.comercioNombre)
+  ) return null;
+
+  return {
+    regionId: data.regionId,
+    zonaOrigenId: data.zonaOrigenId,
+    zonaDestinoId: data.zonaDestinoId,
+    origen: data.origen,
+    destino: data.destino,
+    tipo: data.tipo,
+    descripcion: data.descripcion,
+    metodoMercancia: data.metodoMercancia,
+    montoEstimado: data.montoEstimado,
+    comercioId: data.comercioId,
+    comercioNombre: data.comercioNombre,
+  };
+}
+
 export async function executeQueuedOperation(item: SyncQueueItem): Promise<{ error: SyncError | null }> {
   if (item.tipo === 'crear') {
+    if (item.tabla === 'rpc:crear_solicitud_viaje' || item.tabla === 'rpc:crear_mandado') {
+      if (!isRecord(item.datos)) {
+        return { error: { code: '22023', message: 'Los datos de la solicitud offline no son válidos.' } };
+      }
+      try {
+        if (item.tabla === 'rpc:crear_solicitud_viaje') {
+          const input = viajeOfflineInput(item.datos);
+          if (!input) {
+            return { error: { code: '22023', message: 'Faltan datos válidos para crear la solicitud de viaje.' } };
+          }
+          await viajeService.crearSolicitud({ ...input, idempotencyKey: item.idempotency_key });
+        } else {
+          const input = mandadoOfflineInput(item.datos);
+          if (!input) {
+            return { error: { code: '22023', message: 'Faltan datos válidos para crear el mandado.' } };
+          }
+          await mandadoService.crear({ ...input, idempotencyKey: item.idempotency_key });
+        }
+        return { error: null };
+      } catch (caught) {
+        return { error: errorMessage(caught) };
+      }
+    }
+    if (item.tabla.startsWith('rpc:')) {
+      return { error: { code: '22023', message: 'No se reconoce la operación offline solicitada.' } };
+    }
     return supabase.from(item.tabla).insert(item.datos);
   }
 

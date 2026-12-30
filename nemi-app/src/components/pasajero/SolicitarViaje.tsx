@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../hooks';
 import { supabase } from '../../config/supabase';
+import { offlineDb } from '../../services/offline/database';
 import { viajeService } from '../../services/viaje';
 import { useViajeStore, useAuthStore } from '../../stores';
 import type { SolicitudViaje, Viaje, Zona } from '../../types/database';
@@ -20,6 +21,11 @@ function getErrorMessage(error: unknown): string {
     if (typeof message === 'string' && message.trim()) return message;
   }
   return 'Ocurrió un error inesperado';
+}
+
+function isNetworkFailure(error: unknown): boolean {
+  return typeof navigator !== 'undefined' && !navigator.onLine
+    || /network|fetch|connection|timeout/i.test(getErrorMessage(error));
 }
 
 export const SolicitarViaje: React.FC = () => {
@@ -42,10 +48,17 @@ export const SolicitarViaje: React.FC = () => {
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [solicitudPendiente, setSolicitudPendiente] = useState(false);
 
   const cargarCatalogo = useCallback(async () => {
     if (!regionId) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('Sin conexión. Al volver la señal se cargarán las zonas para pedir el viaje.');
+      return;
+    }
     try {
+      setError(null);
       const [
         { data: config, error: configError },
         { data: region, error: regionError },
@@ -74,8 +87,8 @@ export const SolicitarViaje: React.FC = () => {
         throw new Error('La región no tiene un centro de mapa válido.');
       }
       setCentroRegional(center);
-      setOrigen({ ...center, referencia: '' });
-      setDestino({ ...center, referencia: '' });
+      setOrigen(current => current ?? { ...center, referencia: '' });
+      setDestino(current => current ?? { ...center, referencia: '' });
       setMaxPasajeros(config.max_pasajeros_cobrables);
       setZonas(zonasRegion);
       setZonaOrigenId(current => current || zonasRegion[0]?.id || '');
@@ -87,6 +100,12 @@ export const SolicitarViaje: React.FC = () => {
 
   useEffect(() => {
     void cargarCatalogo();
+  }, [cargarCatalogo]);
+
+  useEffect(() => {
+    const recargarCatalogo = () => void cargarCatalogo();
+    window.addEventListener('online', recargarCatalogo);
+    return () => window.removeEventListener('online', recargarCatalogo);
   }, [cargarCatalogo]);
 
   useEffect(() => {
@@ -107,7 +126,39 @@ export const SolicitarViaje: React.FC = () => {
     };
   }, [solicitud]);
 
+  useEffect(() => {
+    if (!usuario || !solicitudPendiente) return;
+    let active = true;
+    const revisarCola = async () => {
+      try {
+        const operaciones = await offlineDb.obtenerOperaciones(usuario.id);
+        const operacion = operaciones.find(item => item.idempotency_key === idempotencyKey);
+        if (!active || !operacion) return;
+        if (operacion.estado === 'confirmado') {
+          setSolicitudPendiente(false);
+          setIdempotencyKey(crypto.randomUUID());
+          setMensaje('Solicitud enviada. Ya puedes pedir otro viaje.');
+        } else if (operacion.estado === 'error_definitivo') {
+          setSolicitudPendiente(false);
+          setIdempotencyKey(crypto.randomUUID());
+          setError(`No se pudo enviar la solicitud: ${operacion.error ?? 'intenta de nuevo.'}`);
+        }
+      } catch (caught) {
+        if (active) setError(getErrorMessage(caught));
+      }
+    };
+    window.addEventListener('nemi:offline-queue-change', revisarCola);
+    window.addEventListener('online', revisarCola);
+    void revisarCola();
+    return () => {
+      active = false;
+      window.removeEventListener('nemi:offline-queue-change', revisarCola);
+      window.removeEventListener('online', revisarCola);
+    };
+  }, [usuario, idempotencyKey, solicitudPendiente]);
+
   const handleSolicitar = async () => {
+    if (cargando || solicitudPendiente) return;
     if (!usuario || !regionId) {
       setError('Debes iniciar sesión y tener una región asignada');
       return;
@@ -137,8 +188,21 @@ export const SolicitarViaje: React.FC = () => {
     setError(null);
     setMensaje(null);
 
-    try {
-      const created = await viajeService.crearSolicitud({
+    const input = {
+      regionId,
+      zonaOrigenId,
+      zonaDestinoId,
+      origen,
+      destino,
+      plazasOcupadas,
+      bebesSinPlaza,
+      idempotencyKey,
+    };
+    const encolarSolicitud = () => offlineDb.agregarACola({
+      usuarioId: usuario.id,
+      tipo: 'crear',
+      tabla: 'rpc:crear_solicitud_viaje',
+      datos: {
         regionId,
         zonaOrigenId,
         zonaDestinoId,
@@ -146,12 +210,46 @@ export const SolicitarViaje: React.FC = () => {
         destino,
         plazasOcupadas,
         bebesSinPlaza,
-        idempotencyKey: crypto.randomUUID(),
-      });
-      setSolicitud(created);
-      setViajeConfirmado(null);
-      setViajeActivo(created);
-      setMensaje('Solicitud creada. El chofer propone el precio por plaza y tú confirmas el total antes de crear el viaje.');
+      },
+      idempotencyKey,
+    });
+
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const queued = await encolarSolicitud();
+        if (queued.estado === 'confirmado') {
+          setIdempotencyKey(crypto.randomUUID());
+          setMensaje('Solicitud enviada. Ya puedes pedir otro viaje.');
+        } else if (queued.estado === 'error_definitivo') {
+          setIdempotencyKey(crypto.randomUUID());
+          setError(`No se pudo enviar la solicitud: ${queued.error ?? 'intenta de nuevo.'}`);
+        } else {
+          setSolicitudPendiente(true);
+          setMensaje('Pendiente de enviar. Se enviará automáticamente cuando vuelva la señal.');
+        }
+      } else {
+        try {
+          const created = await viajeService.crearSolicitud(input);
+          setSolicitud(created);
+          setViajeConfirmado(null);
+          setViajeActivo(created);
+          setIdempotencyKey(crypto.randomUUID());
+          setMensaje('Solicitud creada. El chofer propone el precio por plaza y tú confirmas el total antes de crear el viaje.');
+        } catch (caught) {
+          if (!isNetworkFailure(caught)) throw caught;
+          const queued = await encolarSolicitud();
+          if (queued.estado === 'confirmado') {
+            setIdempotencyKey(crypto.randomUUID());
+            setMensaje('Solicitud enviada. Ya puedes pedir otro viaje.');
+          } else if (queued.estado === 'error_definitivo') {
+            setIdempotencyKey(crypto.randomUUID());
+            setError(`No se pudo enviar la solicitud: ${queued.error ?? 'intenta de nuevo.'}`);
+          } else {
+            setSolicitudPendiente(true);
+            setMensaje('Pendiente de enviar. Se enviará automáticamente cuando vuelva la señal.');
+          }
+        }
+      }
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -215,7 +313,8 @@ export const SolicitarViaje: React.FC = () => {
   };
 
   const zonaNombre = (id: string | null) => zonas.find(zona => zona.id === id)?.nombre ?? 'Sin zona';
-  const puedeSolicitar = !solicitud || solicitud.estado === 'rechazada' || solicitud.estado === 'cancelada';
+  const puedeSolicitar = (!solicitud || solicitud.estado === 'rechazada' || solicitud.estado === 'cancelada')
+    && !solicitudPendiente;
 
   return (
     <div className="p-4 space-y-6 pb-24">
@@ -326,7 +425,9 @@ export const SolicitarViaje: React.FC = () => {
         </>
       ) : (
         <p role="status" className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-          Cargando el centro del mapa de tu región...
+         {navigator.onLine
+           ? 'Cargando el centro del mapa de tu región...'
+           : 'Sin señal. Se cargará el mapa cuando vuelva la conexión.'}
         </p>
       )}
 
@@ -380,6 +481,11 @@ export const SolicitarViaje: React.FC = () => {
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
           No se pudieron cargar tus lugares guardados: {lugaresGuardados.error}
         </div>
+      )}
+      {lugaresGuardados.avisoOffline && (
+        <p role="status" className="rounded-lg bg-amber-50 p-4 text-amber-900">
+          {lugaresGuardados.avisoOffline}
+        </p>
       )}
       {mensaje && <p role="status" className="rounded-lg bg-green-50 p-4 text-green-800">{mensaje}</p>}
 
@@ -472,14 +578,14 @@ export const SolicitarViaje: React.FC = () => {
         </p>
       </section>
 
-      {puedeSolicitar && (
+      {(puedeSolicitar || solicitudPendiente) && (
         <button
           type="button"
           onClick={() => void handleSolicitar()}
-          disabled={cargando || !usuario || !regionId || !maxPasajeros || !centroRegional || zonas.length === 0}
+          disabled={cargando || solicitudPendiente || !usuario || !regionId || !maxPasajeros || !centroRegional || zonas.length === 0}
           className="w-full rounded-lg bg-green-700 py-3 font-semibold text-white hover:bg-green-800 disabled:opacity-50"
         >
-          {cargando ? 'Procesando...' : solicitud ? 'Solicitar otro viaje' : 'Solicitar viaje'}
+          {cargando ? 'Procesando...' : solicitudPendiente ? 'Pendiente de enviar' : solicitud ? 'Solicitar otro viaje' : 'Solicitar viaje'}
         </button>
       )}
     </div>

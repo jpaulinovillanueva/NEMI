@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 
-const { supabaseMock } = vi.hoisted(() => ({ supabaseMock: { from: vi.fn() } }));
+const { supabaseMock } = vi.hoisted(() => ({ supabaseMock: { from: vi.fn(), rpc: vi.fn() } }));
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
 
 import { createSyncManager, executeQueuedOperation, type SyncDependencies } from '../../src/services/sync';
-import type { SyncQueueItem } from '../../src/services/offline/database';
+import { OfflineDatabase, type SyncQueueItem } from '../../src/services/offline/database';
 import { queuePostgrestResponses } from '../helpers/postgrest-mock';
 
 function createItem(overrides: Partial<SyncQueueItem> = {}): SyncQueueItem {
@@ -78,8 +79,12 @@ function createHarness(items: SyncQueueItem[] = [createItem()]) {
   };
 }
 
+const temporaryDatabases: OfflineDatabase[] = [];
 beforeEach(() => vi.clearAllMocks());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  temporaryDatabases.splice(0).forEach(database => database.cerrar());
+});
 
 describe('syncManager productivo', () => {
   it('no procesa cola offline ni intenta Auth mientras el dispositivo está sin conexión', async () => {
@@ -286,5 +291,67 @@ describe('ejecución de operaciones offline', () => {
       .resolves.toMatchObject({ error: { code: '22023' } });
     await expect(executeQueuedOperation(createItem({ tipo: 'eliminar', datos: {} })))
       .resolves.toMatchObject({ error: { code: '22023' } });
+  });
+
+  it('reenvía una solicitud de viaje con la clave de idempotencia de la cola', async () => {
+    supabaseMock.rpc.mockResolvedValue({ data: { id: 'request-1' }, error: null });
+    const point = { lat: 13.7, lng: -89.2, referencia: 'Parque central' };
+
+    await expect(executeQueuedOperation(createItem({
+      tabla: 'rpc:crear_solicitud_viaje',
+      idempotency_key: 'travel-key',
+      datos: {
+        regionId: 'region-1',
+        zonaOrigenId: 'zone-1',
+        zonaDestinoId: null,
+        origen: point,
+        destino: { ...point, referencia: 'Mercado' },
+        plazasOcupadas: 2,
+        bebesSinPlaza: 1,
+      },
+    }))).resolves.toEqual({ error: null });
+
+    expect(supabaseMock.rpc).toHaveBeenCalledWith(
+      'crear_solicitud_viaje',
+      expect.objectContaining({ p_idempotency_key: 'travel-key', p_plazas_ocupadas: 2 }),
+    );
+  });
+
+  it('reenvía un mandado usando la RPC existente y la misma clave de idempotencia', async () => {
+    supabaseMock.rpc.mockResolvedValue({ data: [{ id: 'mandado-1' }], error: null });
+    const point = { lat: 13.7, lng: -89.2, referencia: 'Parque central' };
+
+    await expect(executeQueuedOperation(createItem({
+      tabla: 'rpc:crear_mandado',
+      idempotency_key: 'mandado-key',
+      datos: {
+        regionId: 'region-1',
+        zonaOrigenId: 'zone-1',
+        zonaDestinoId: 'zone-2',
+        origen: point,
+        destino: { ...point, referencia: 'Mercado' },
+        tipo: 'solo_llevar',
+        descripcion: 'Recoger un paquete',
+        metodoMercancia: 'no_aplica',
+        montoEstimado: null,
+        comercioId: null,
+        comercioNombre: null,
+      },
+    }))).resolves.toEqual({ error: null });
+
+    expect(supabaseMock.rpc).toHaveBeenCalledWith(
+      'crear_mandado',
+      expect.objectContaining({ p_idempotency_key: 'mandado-key', p_tipo_mandado: 'solo_llevar' }),
+    );
+  });
+
+  it('guarda las colecciones por usuario para consultarlas sin señal', async () => {
+    const database = new OfflineDatabase(`nemi-offline-cache-${Date.now()}-${Math.random()}`);
+    temporaryDatabases.push(database);
+    const places = [{ id: 'place-a', nombre: 'Casa' }];
+    await database.guardarColeccionUsuario('user-a', 'lugares_guardados', places);
+
+    await expect(database.obtenerColeccionUsuario('user-a', 'lugares_guardados')).resolves.toEqual(places);
+    await expect(database.obtenerColeccionUsuario('user-b', 'lugares_guardados')).resolves.toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { useAuthStore } from '../../stores';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState, ErrorState } from '../common/States';
 import { mandadoService } from '../../services/mandado';
+import { offlineDb } from '../../services/offline/database';
 import type { Mandado, Viaje } from '../../types/database';
 
 export const MisViajesPasajero: React.FC = () => {
@@ -19,11 +20,50 @@ export const MisViajesPasajero: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const cargarViajes = useCallback(async () => {
-    if (!perfil || !usuario) return;
-    
+    if (!perfil || !usuario) {
+      setCargando(false);
+      setError('Inicia sesión para consultar tu historial.');
+      return;
+    }
+
+    const filtrarMandados = (items: Mandado[]) => items.filter(mandate => {
+      if (filtro === 'completados') return mandate.estado === 'entregado';
+      if (filtro === 'cancelados') return mandate.estado === 'cancelado';
+      return ['entregado', 'cancelado'].includes(mandate.estado);
+    });
+    const cargarCache = async () => {
+      const [cachedTrips, allTrips, cachedMandados, allMandados] = await Promise.all([
+        offlineDb.obtenerColeccionUsuario<Viaje[]>(usuario.id, 'historial_viajes', filtro),
+        filtro === 'todos'
+          ? Promise.resolve(null)
+          : offlineDb.obtenerColeccionUsuario<Viaje[]>(usuario.id, 'historial_viajes', 'todos'),
+        offlineDb.obtenerColeccionUsuario<Mandado[]>(usuario.id, 'historial_mandados', filtro),
+        filtro === 'todos'
+          ? Promise.resolve(null)
+          : offlineDb.obtenerColeccionUsuario<Mandado[]>(usuario.id, 'historial_mandados', 'todos'),
+      ]);
+      const trips = cachedTrips ?? (allTrips
+        ? allTrips.filter(trip => filtro === 'completados'
+          ? trip.estado === 'completado'
+          : trip.estado === 'cancelado')
+        : null);
+      const mandates = cachedMandados ?? (allMandados ? filtrarMandados(allMandados) : null);
+      if (trips === null && mandates === null) return false;
+      setViajes(trips ?? []);
+      setMandados(mandates ?? []);
+      return true;
+    };
+
     try {
       setCargando(true);
       setError(null);
+
+      if (!navigator.onLine) {
+        if (!await cargarCache()) {
+          setError('Sin conexión. No hay historial guardado en este dispositivo.');
+        }
+        return;
+      }
 
       let query = supabase
         .from('viajes')
@@ -45,17 +85,37 @@ export const MisViajesPasajero: React.FC = () => {
         .limit(50);
 
       if (err) throw err;
-      setViajes(data || []);
+      const viajesCargados = data || [];
 
       const allMandates = await mandadoService.listarCliente(perfil.id);
-      setMandados(allMandates.filter(mandate => {
-        if (filtro === 'completados') return mandate.estado === 'entregado';
-        if (filtro === 'cancelados') return mandate.estado === 'cancelado';
-        return ['entregado', 'cancelado'].includes(mandate.estado);
-      }));
+      const mandadosCargados = filtrarMandados(allMandates);
+      setViajes(viajesCargados);
+      setMandados(mandadosCargados);
+      try {
+        await Promise.all([
+          offlineDb.guardarColeccionUsuario(usuario.id, 'historial_viajes', viajesCargados, filtro),
+          offlineDb.guardarColeccionUsuario(usuario.id, 'historial_mandados', mandadosCargados, filtro),
+        ]);
+      } catch (cacheError) {
+        console.error('Error guardando copia local del historial:', cacheError);
+        setError('El historial se cargó, pero no se pudo guardar para consultarlo sin conexión.');
+      }
     } catch (err) {
       console.error('Error cargando viajes:', err);
-      setError('Error al cargar viajes. Intenta de nuevo.');
+      const mensaje = err instanceof Error ? err.message : '';
+      const falloDeRed = !navigator.onLine || /network|fetch|connection|timeout/i.test(mensaje);
+      if (falloDeRed) {
+        try {
+          if (!await cargarCache()) {
+            setError('Sin conexión. No hay historial guardado en este dispositivo.');
+          }
+        } catch (cacheError) {
+          console.error('Error leyendo la copia local del historial:', cacheError);
+          setError('No se pudo cargar el historial guardado en este dispositivo.');
+        }
+      } else {
+        setError('Error al cargar viajes. Intenta de nuevo.');
+      }
     } finally {
       setCargando(false);
     }
@@ -159,43 +219,43 @@ export const MisViajesPasajero: React.FC = () => {
                     </p>
                   </div>
                 )}
-
-                <section className="space-y-3">
-                  <h2 className="text-xl font-bold text-green-900">Mis mandados</h2>
-                  {mandados.length === 0 ? (
-                    <EmptyState titulo="Sin mandados" mensaje={`No hay mandados ${filtro === 'todos' ? '' : filtro}.`} />
-                  ) : mandados.map(mandado => (
-                    <button
-                      type="button"
-                      key={mandado.id}
-                      onClick={() => navigate(`/mandado/${mandado.id}`)}
-                      className="w-full rounded-lg border-l-4 border-emerald-700 bg-white p-4 text-left shadow"
-                    >
-                      <span className="flex items-start justify-between gap-3">
-                        <span>
-                          <span className="block font-bold text-gray-800">{mandado.descripcion}</span>
-                          <span className="block text-sm text-gray-600">
-                            Servicio {mandado.precio_mandado === null ? 'por confirmar' : `$${Number(mandado.precio_mandado).toFixed(2)}`}
-                            {mandado.monto_mercancia_confirmado !== null
-                              ? ` · mercancía ${Number(mandado.monto_mercancia_confirmado).toFixed(2)} (separada)`
-                              : ''}
-                          </span>
-                        </span>
-                        <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900">
-                          {mandado.estado === 'entregado' && mandado.pago_mandado_estado === 'pagado'
-                            ? 'Entregado y pagado'
-                            : mandado.estado === 'entregado'
-                              ? 'Entregado · sin pago'
-                              : 'Cancelado'}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </section>
               </div>
             ))}
           </div>
         )}
+
+        <section className="space-y-3">
+          <h2 className="text-xl font-bold text-green-900">Mis mandados</h2>
+          {mandados.length === 0 ? (
+            <EmptyState titulo="Sin mandados" mensaje={`No hay mandados ${filtro === 'todos' ? '' : filtro}.`} />
+          ) : mandados.map(mandado => (
+            <button
+              type="button"
+              key={mandado.id}
+              onClick={() => navigate(`/mandado/${mandado.id}`)}
+              className="w-full rounded-lg border-l-4 border-emerald-700 bg-white p-4 text-left shadow"
+            >
+              <span className="flex items-start justify-between gap-3">
+                <span>
+                  <span className="block font-bold text-gray-800">{mandado.descripcion}</span>
+                  <span className="block text-sm text-gray-600">
+                    Servicio {mandado.precio_mandado === null ? 'por confirmar' : `$${Number(mandado.precio_mandado).toFixed(2)}`}
+                    {mandado.monto_mercancia_confirmado !== null
+                      ? ` · mercancía ${Number(mandado.monto_mercancia_confirmado).toFixed(2)} (separada)`
+                      : ''}
+                  </span>
+                </span>
+                <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900">
+                  {mandado.estado === 'entregado' && mandado.pago_mandado_estado === 'pagado'
+                    ? 'Entregado y pagado'
+                    : mandado.estado === 'entregado'
+                      ? 'Entregado · sin pago'
+                      : 'Cancelado'}
+                </span>
+              </span>
+            </button>
+          ))}
+        </section>
       </div>
 
       {error && (

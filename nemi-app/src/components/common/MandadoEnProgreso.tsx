@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
+import { offlineDb } from '../../services/offline/database';
 import { viajeService } from '../../services/viaje';
 import {
   mandadoService,
@@ -41,6 +42,11 @@ interface ContactoMandado {
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Ocurrió un error inesperado.';
+}
+
+function isNetworkFailure(error: unknown): boolean {
+  return typeof navigator !== 'undefined' && !navigator.onLine
+    || /network|fetch|connection|timeout/i.test(getErrorMessage(error));
 }
 
 function formatoPrecio(amount: number | null): string {
@@ -100,7 +106,8 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   const [comercioNombre, setComercioNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [montoEstimado, setMontoEstimado] = useState('');
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [mandadoPendiente, setMandadoPendiente] = useState(false);
   const [precios, setPrecios] = useState<Record<string, string>>({});
   const [motivo, setMotivo] = useState('');
   const [montoReal, setMontoReal] = useState('');
@@ -120,7 +127,13 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
       setCargando(false);
       return;
     }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('Sin conexión. Al volver la señal se cargarán las opciones para pedir el mandado.');
+      setCargando(false);
+      return;
+    }
     try {
+      setError(null);
       const [configuracion, comerciosRegion, zonasRegion, regionResult] = await Promise.all([
         mandadoService.obtenerConfiguracion(regionId),
         mandadoService.listarComercios(regionId),
@@ -272,6 +285,16 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   }, [modo, cargarCatalogo, cargarDisponibles, cargarMandado]);
 
   useEffect(() => {
+    if (modo !== 'solicitar') return;
+    const recargarCatalogo = () => {
+      setCargando(true);
+      void cargarCatalogo();
+    };
+    window.addEventListener('online', recargarCatalogo);
+    return () => window.removeEventListener('online', recargarCatalogo);
+  }, [modo, cargarCatalogo]);
+
+  useEffect(() => {
     if (modo !== 'disponibles' || !perfil || perfil.tipo_usuario !== 'chofer') return;
     const intervalId = window.setInterval(() => void cargarDisponibles(), 7000);
     return () => window.clearInterval(intervalId);
@@ -283,6 +306,37 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
     return () => window.clearInterval(intervalId);
   }, [modo, id, mandado, cargarMandado]);
 
+  useEffect(() => {
+    if (!usuario || !mandadoPendiente) return;
+    let active = true;
+    const revisarCola = async () => {
+      try {
+        const operaciones = await offlineDb.obtenerOperaciones(usuario.id);
+        const operacion = operaciones.find(item => item.idempotency_key === idempotencyKey);
+        if (!active || !operacion) return;
+        if (operacion.estado === 'confirmado') {
+          setMandadoPendiente(false);
+          setIdempotencyKey(crypto.randomUUID());
+          setMensaje('Mandado enviado. Ya puedes pedir otro mandado.');
+        } else if (operacion.estado === 'error_definitivo') {
+          setMandadoPendiente(false);
+          setIdempotencyKey(crypto.randomUUID());
+          setError(`No se pudo enviar el mandado: ${operacion.error ?? 'intenta de nuevo.'}`);
+        }
+      } catch (caught) {
+        if (active) setError(getErrorMessage(caught));
+      }
+    };
+    window.addEventListener('nemi:offline-queue-change', revisarCola);
+    window.addEventListener('online', revisarCola);
+    void revisarCola();
+    return () => {
+      active = false;
+      window.removeEventListener('nemi:offline-queue-change', revisarCola);
+      window.removeEventListener('online', revisarCola);
+    };
+  }, [usuario, idempotencyKey, mandadoPendiente]);
+
   const esCliente = Boolean(usuario && mandado?.cliente_id === usuario.id);
   const esChoferAsignado = Boolean(choferId && mandado?.chofer_id === choferId);
   const selectedCommerce = useMemo(
@@ -291,6 +345,11 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
   );
 
   const crearMandado = async () => {
+    if (procesando || mandadoPendiente) return;
+    if (!usuario) {
+      setError('Inicia sesión para solicitar un mandado.');
+      return;
+    }
     if (!regionId || !origen || !destino || !zonaOrigenId || !zonaDestinoId) {
       setError('Selecciona el origen y destino, incluidas sus zonas.');
       return;
@@ -305,7 +364,7 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
       setError('Escribe un monto estimado de mercancía mayor que cero.');
       return;
     }
-    const metodo = tipo === 'solo_llevar'
+    const metodo: Mandado['pago_mercancia_metodo'] = tipo === 'solo_llevar'
       ? 'no_aplica'
       : tipo === 'compra_chofer'
         ? 'chofer_pone'
@@ -322,8 +381,25 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
     setProcesando(true);
     setError(null);
     setMensaje(null);
-    try {
-      const created = await mandadoService.crear({
+    const input = {
+      regionId,
+      zonaOrigenId,
+      zonaDestinoId,
+      origen,
+      destino,
+      tipo,
+      descripcion: descripcion.trim(),
+      metodoMercancia: metodo,
+      montoEstimado: amount,
+      comercioId: compra ? selectedCommerce?.id ?? null : null,
+      comercioNombre: compra ? selectedCommerce?.nombre ?? (comercioNombre.trim() || null) : null,
+      idempotencyKey,
+    };
+    const encolarMandado = () => offlineDb.agregarACola({
+      usuarioId: usuario.id,
+      tipo: 'crear',
+      tabla: 'rpc:crear_mandado',
+      datos: {
         regionId,
         zonaOrigenId,
         zonaDestinoId,
@@ -335,9 +411,41 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
         montoEstimado: amount,
         comercioId: compra ? selectedCommerce?.id ?? null : null,
         comercioNombre: compra ? selectedCommerce?.nombre ?? (comercioNombre.trim() || null) : null,
-        idempotencyKey,
-      });
-      navigate(`/mandado/${created.id}`);
+      },
+      idempotencyKey,
+    });
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const queued = await encolarMandado();
+        if (queued.estado === 'confirmado') {
+          setIdempotencyKey(crypto.randomUUID());
+          setMensaje('Mandado enviado. Ya puedes pedir otro mandado.');
+        } else if (queued.estado === 'error_definitivo') {
+          setIdempotencyKey(crypto.randomUUID());
+          setError(`No se pudo enviar el mandado: ${queued.error ?? 'intenta de nuevo.'}`);
+        } else {
+          setMandadoPendiente(true);
+          setMensaje('Pendiente de enviar. Se enviará automáticamente cuando vuelva la señal.');
+        }
+      } else {
+        try {
+          const created = await mandadoService.crear(input);
+          navigate(`/mandado/${created.id}`);
+        } catch (caught) {
+          if (!isNetworkFailure(caught)) throw caught;
+          const queued = await encolarMandado();
+          if (queued.estado === 'confirmado') {
+            setIdempotencyKey(crypto.randomUUID());
+            setMensaje('Mandado enviado. Ya puedes pedir otro mandado.');
+          } else if (queued.estado === 'error_definitivo') {
+            setIdempotencyKey(crypto.randomUUID());
+            setError(`No se pudo enviar el mandado: ${queued.error ?? 'intenta de nuevo.'}`);
+          } else {
+            setMandadoPendiente(true);
+            setMensaje('Pendiente de enviar. Se enviará automáticamente cuando vuelva la señal.');
+          }
+        }
+      }
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -687,6 +795,11 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
               No se pudieron cargar tus lugares guardados: {lugaresGuardados.error}
             </p>
           )}
+          {lugaresGuardados.avisoOffline && (
+            <p role="status" className="rounded bg-amber-50 p-3 text-amber-900">
+              {lugaresGuardados.avisoOffline}
+            </p>
+          )}
           {mensaje && <p role="status" className="rounded bg-green-50 p-3 text-green-800">{mensaje}</p>}
           {zonas.length === 0 && (
             <p role="alert" className="rounded bg-amber-50 p-3 text-amber-900">
@@ -696,10 +809,10 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
           <button
             type="button"
             onClick={() => void crearMandado()}
-            disabled={procesando || !config?.permitir_mandados || zonas.length === 0 || !centroRegional || !modosCompraDisponibles && tipo !== 'solo_llevar'}
+            disabled={procesando || mandadoPendiente || !config?.permitir_mandados || zonas.length === 0 || !centroRegional || !modosCompraDisponibles && tipo !== 'solo_llevar'}
             className="w-full rounded-lg bg-green-900 py-3 font-semibold text-white disabled:opacity-50"
           >
-            {procesando ? 'Enviando...' : 'Solicitar mandado'}
+            {procesando ? 'Enviando...' : mandadoPendiente ? 'Pendiente de enviar' : 'Solicitar mandado'}
           </button>
         </main>
       </div>

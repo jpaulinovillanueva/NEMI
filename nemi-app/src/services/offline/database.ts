@@ -21,6 +21,15 @@ export interface SyncQueueItem {
   error?: string;
 }
 
+interface UserCollectionCache {
+  id: string;
+  usuario_id: string;
+  coleccion: string;
+  ambito: string;
+  datos: unknown;
+  actualizado_en: number;
+}
+
 interface NemiDB extends DBSchema {
   solicitudes: {
     key: string;
@@ -55,6 +64,11 @@ interface NemiDB extends DBSchema {
       'by-idempotency-user': [string, string];
     };
   };
+  colecciones_usuario: {
+    key: string;
+    value: UserCollectionCache;
+    indexes: { 'by-usuario': string };
+  };
 }
 
 export interface OfflineOperation {
@@ -82,7 +96,7 @@ export class OfflineDatabase {
   async inicializar() {
     if (this.db) return;
 
-    this.db = await openDB<NemiDB>(this.databaseName, 2, {
+    this.db = await openDB<NemiDB>(this.databaseName, 3, {
       upgrade(db, _oldVersion, _newVersion, transaction) {
         if (!db.objectStoreNames.contains('solicitudes')) {
           const solicitudes = db.createObjectStore('solicitudes', { keyPath: 'id' });
@@ -124,8 +138,48 @@ export class OfflineDatabase {
           queue.createIndex('by-idempotency-user', ['idempotency_key', 'usuario_id']);
         }
 
+        if (!db.objectStoreNames.contains('colecciones_usuario')) {
+          const collections = db.createObjectStore('colecciones_usuario', { keyPath: 'id' });
+          collections.createIndex('by-usuario', 'usuario_id');
+        }
       },
     });
+  }
+
+  async guardarColeccionUsuario<T>(
+    usuarioId: string,
+    coleccion: string,
+    datos: T,
+    ambito = 'todos',
+  ) {
+    if (!usuarioId.trim() || !coleccion.trim() || !ambito.trim()) {
+      throw new Error('Se requiere usuario, colección y ámbito para guardar datos offline.');
+    }
+    if (!this.db) await this.inicializar();
+    await this.db!.put('colecciones_usuario', {
+      id: `${usuarioId}:${coleccion}:${ambito}`,
+      usuario_id: usuarioId,
+      coleccion,
+      ambito,
+      datos,
+      actualizado_en: Date.now(),
+    });
+  }
+
+  async obtenerColeccionUsuario<T>(
+    usuarioId: string,
+    coleccion: string,
+    ambito = 'todos',
+  ): Promise<T | null> {
+    if (!usuarioId.trim() || !coleccion.trim() || !ambito.trim()) {
+      throw new Error('Se requiere usuario, colección y ámbito para leer datos offline.');
+    }
+    if (!this.db) await this.inicializar();
+    const cached = await this.db!.get(
+      'colecciones_usuario',
+      `${usuarioId}:${coleccion}:${ambito}`,
+    );
+    return cached ? cached.datos as T : null;
   }
 
   async guardarSolicitud(solicitud: any) {
@@ -284,6 +338,7 @@ export class OfflineDatabase {
       this.db!.clear('pedidos'),
       this.db!.clear('perfiles'),
       this.db!.clear('cola_sincronizacion'),
+      this.db!.clear('colecciones_usuario'),
     ]);
     this.notifyQueueChanged();
   }
