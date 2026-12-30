@@ -2,9 +2,22 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ConfirmModal } from '../../src/components/common/ConfirmModal';
+import { NavBar } from '../../src/components/common/NavBar';
 import { AccessDenied, EmptyState, ErrorState, Loading } from '../../src/components/common/States';
 
 describe('estados comunes', () => {
+  it('reserva espacio para un logo provisional en la navegación', () => {
+    render(
+      <MemoryRouter>
+        <NavBar titulo="Mis viajes" />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByLabelText('Espacio provisional para el logo')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Mis viajes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ayuda' })).toBeInTheDocument();
+  });
+
   it('muestra la carga con mensaje predeterminado o personalizado', () => {
     const { rerender } = render(<Loading />);
     expect(screen.getByRole('status')).toHaveTextContent('Cargando...');
