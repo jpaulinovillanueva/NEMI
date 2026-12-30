@@ -3,6 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { rolService } from '../../services/rol';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { AccessDenied, ErrorState, Loading } from './States';
 
 interface ProtectedRouteProps {
@@ -20,7 +21,10 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, rolesP
   }
 
   if (!usuario) {
-    return <Navigate to="/login" replace />;
+    const mensajeAuth = authError
+      ? mensajeErrorSencillo(authError, 'No pudimos revisar tu sesión. Inicia sesión de nuevo.')
+      : 'Tu sesión ya no está activa. Inicia sesión para continuar.';
+    return <Navigate to="/login" replace state={{ mensajeAuth }} />;
   }
 
   if (!perfil || perfil.id !== usuario.id) {
@@ -28,7 +32,10 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, rolesP
       return (
         <ErrorState
           titulo="No se pudo cargar tu perfil"
-          mensaje={profileError || authError || 'Intenta iniciar sesión nuevamente.'}
+          mensaje={mensajeErrorSencillo(
+            profileError || authError,
+            'No se pudo cargar tu perfil. Revisa tu conexión o inicia sesión de nuevo.',
+          )}
         />
       );
     }

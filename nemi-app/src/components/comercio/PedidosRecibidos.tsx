@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { comercioService } from '../../services/comercio';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { NavBar } from '../common/NavBar';
 import { Loading } from '../common/States';
 import { useNavigate } from 'react-router-dom';
@@ -39,8 +40,10 @@ export const PedidosRecibidos: React.FC = () => {
 
       setPedidos(data || []);
     } catch (err) {
-      const mensaje = err instanceof Error ? err.message : 'Error cargando pedidos';
-      setError(mensaje);
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudieron cargar los pedidos. Revisa tu conexión e inténtalo de nuevo.',
+      ));
       console.error('Error:', err);
     } finally {
       setLoading(false);

@@ -4,6 +4,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from '../../hooks';
 import { notificationService } from '../../services/notifications/notification';
 import { viajeService, type IdentidadChoferViaje } from '../../services/viaje';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import type { Viaje } from '../../types/database';
 import { NavBar } from '../common/NavBar';
 import { ErrorState, Loading } from '../common/States';
@@ -31,18 +32,14 @@ function describirError(error: unknown) {
   const details = typeof error === 'object' && error !== null ? error : {};
   const code = 'code' in details ? details.code : undefined;
   const status = 'status' in details ? Number(details.status) : undefined;
-  const message = error instanceof Error ? error.message : '';
 
   if (code === 'PGRST116' || status === 404) {
     return 'No encontramos este viaje o no tienes permiso para consultarlo.';
   }
-  if (code === '42501' || status === 401 || status === 403) {
-    return 'No tienes permiso para consultar este viaje.';
-  }
-  if (error instanceof TypeError || /network|fetch|timeout/i.test(message)) {
-    return 'No pudimos conectar con el servicio. Reintentaremos cuando sea posible.';
-  }
-  return 'No se pudo actualizar la información del viaje. Intenta de nuevo.';
+  return mensajeErrorSencillo(
+    error,
+    'No se pudo actualizar la información del viaje. Revisa tu conexión e inténtalo de nuevo.',
+  );
 }
 
 function registrarAvisoDeViaje(
@@ -108,12 +105,15 @@ export const ViajeActivo: React.FC = () => {
           const identity = await viajeService.obtenerIdentidadChoferViaje(resultado.id);
           if (generation !== requestGeneration.current) return false;
           setIdentidadChofer(identity);
-          setErrorIdentidad(identity ? null : 'Los datos del chofer aún no están disponibles.');
+          setErrorIdentidad(identity ? null : 'Los datos del chofer todavía no llegan. Vuelve a revisar en un momento.');
         } catch (caught) {
           if (generation !== requestGeneration.current) return false;
           console.warn('Error consultando la identidad del chofer:', caught);
           setIdentidadChofer(null);
-          setErrorIdentidad('No se pudo cargar la identificación del chofer.');
+          setErrorIdentidad(mensajeErrorSencillo(
+            caught,
+            'No se pudo cargar la identificación del chofer. Revisa tu conexión e inténtalo de nuevo.',
+          ));
         }
       } else {
         setIdentidadChofer(null);

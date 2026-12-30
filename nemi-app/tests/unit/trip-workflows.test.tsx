@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore, useViajeStore } from '../../src/stores';
+import { mensajeErrorSencillo } from '../../src/utils/userFacingError';
 
 const {
   hooksMock,
@@ -292,7 +293,7 @@ describe('solicitar viaje', () => {
     await user.type(screen.getByLabelText('Referencia Destino'), 'Clínica');
     await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
 
-    expect(await screen.findByText('Servicio no disponible')).toBeInTheDocument();
+    expect(await screen.findByText('El servicio no está disponible por ahora. Espera un momento y vuelve a intentarlo.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Solicitar viaje' })).toBeEnabled();
   });
 
@@ -325,7 +326,9 @@ describe('solicitar viaje', () => {
     await user.type(screen.getByLabelText('Referencia Destino'), 'Clínica');
     await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Ocurrió un error inesperado');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudo completar la solicitud. Revisa los datos e inténtalo de nuevo.',
+    );
     expect(document.body.textContent).not.toContain('P0001');
   });
 
@@ -335,6 +338,39 @@ describe('solicitar viaje', () => {
     renderRequest();
     expect(await screen.findByRole('button', { name: 'Solicitar viaje' })).toBeDisabled();
     expect(viajeServiceMock.crearSolicitud).not.toHaveBeenCalled();
+  });
+});
+
+describe('mensajes sencillos para errores de la aplicación', () => {
+  it('explica que no hay choferes disponibles y qué hacer', () => {
+    expect(mensajeErrorSencillo(new Error('No hay choferes disponibles en la región.')))
+      .toBe('No hay choferes en línea por ahora. Espera un poco y vuelve a intentarlo.');
+  });
+
+  it('orienta ante comercio cerrado, precio sin confirmar y falta de señal', () => {
+    expect(mensajeErrorSencillo(new Error('El comercio seleccionado está cerrado.')))
+      .toContain('Elige otro o inténtalo cuando abra.');
+    expect(mensajeErrorSencillo(new Error('El precio está por confirmar.')))
+      .toContain('Espera la propuesta y confírmala');
+    expect(mensajeErrorSencillo(new TypeError('Failed to fetch')))
+      .toBe('No hay señal. Revisa tu conexión y vuelve a intentarlo.');
+  });
+
+  it('explica la sesión vencida y no tapa una denegación de seguridad', () => {
+    expect(mensajeErrorSencillo({ message: 'JWT expired', status: 401 }))
+      .toBe('Tu sesión venció. Inicia sesión de nuevo para continuar.');
+    expect(mensajeErrorSencillo({ message: 'permission denied', code: '42501' }))
+      .toContain('No tienes permiso');
+  });
+
+  it('conserva la explicación clara del servidor sobre la pausa por cancelaciones', () => {
+    const serverMessage = 'Tu cuenta tiene una pausa temporal para solicitar nuevos servicios. Puedes comunicarte con soporte.';
+    expect(mensajeErrorSencillo({ message: serverMessage, code: 'P0001' })).toBe(serverMessage);
+  });
+
+  it('no muestra códigos ni detalles técnicos al usuario', () => {
+    expect(mensajeErrorSencillo({ message: 'relation pedidos does not exist', code: '42P01' }))
+      .toBe('No se pudo completar la acción. Revisa los datos e inténtalo de nuevo.');
   });
 });
 

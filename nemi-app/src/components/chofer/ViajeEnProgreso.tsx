@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { NavBar } from '../common/NavBar';
 import { Loading, ErrorState } from '../common/States';
 import type { Viaje } from '../../types/database';
@@ -45,7 +46,10 @@ export const ViajeEnProgreso: React.FC = () => {
       setViaje(data);
     } catch (err) {
       console.error('Error cargando viaje:', err);
-      setError(err instanceof Error ? err.message : 'Error al cargar viaje');
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudo cargar el viaje. Revisa tu conexión e inténtalo de nuevo.',
+      ));
     } finally {
       setCargando(false);
     }
@@ -85,7 +89,10 @@ export const ViajeEnProgreso: React.FC = () => {
       }
     } catch (err) {
       console.error('Error actualizando estado:', err);
-      setError('Error al cambiar estado del viaje');
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudo cambiar el estado del viaje. Revisa tu conexión e inténtalo de nuevo.',
+      ));
     } finally {
       setActualizando(false);
     }
@@ -117,7 +124,10 @@ export const ViajeEnProgreso: React.FC = () => {
   if (!viaje) {
     return (
       <div>
-        <ErrorState titulo="Viaje no encontrado" mensaje={error || 'No se encontró el viaje.'} />
+        <ErrorState
+          titulo={error?.startsWith('No encontramos') ? 'Viaje no encontrado' : 'No se pudo abrir el viaje'}
+          mensaje={error || 'No se encontró el viaje. Revisa el enlace o vuelve a intentarlo.'}
+        />
         <button type="button" onClick={() => void cargarViaje()} className="mx-auto mt-3 block underline">
           Reintentar
         </button>

@@ -6,6 +6,7 @@ import { useAuthStore } from '../../stores';
 import { viajeService } from '../../services/viaje';
 import { notificationService } from '../../services/notifications/notification';
 import { comisionService, type ResumenComision } from '../../services/comision';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { NavBar } from '../common/NavBar';
 import { Loading, EmptyState } from '../common/States';
 import type { SolicitudViaje } from '../../types/database';
@@ -35,7 +36,10 @@ function mensajeCuota(resumen: ResumenComision): string {
 }
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+  return mensajeErrorSencillo(
+    error,
+    'No se pudieron cargar las solicitudes. Revisa tu conexión e inténtalo de nuevo.',
+  );
 }
 
 export const SolicitudesDisponibles: React.FC = () => {
@@ -60,7 +64,7 @@ export const SolicitudesDisponibles: React.FC = () => {
   const cargarSolicitudes = useCallback(async () => {
     if (!perfil || perfil.tipo_usuario !== 'chofer' || !usuario) return;
     if (!navigator.onLine) {
-      setError('Sin conexión: las ofertas requieren conexión en tiempo real.');
+      setError('No hay señal. Revisa tu conexión para ver solicitudes y enviar ofertas.');
       setCargando(false);
       return;
     }
@@ -181,12 +185,16 @@ export const SolicitudesDisponibles: React.FC = () => {
   }, [cargarSolicitudes]);
 
   const handleProponerPrecio = async (solicitudId: string) => {
-    if (!usuario || !online) {
-      setError('Se requiere sesión y conexión para proponer un precio.');
+    if (!usuario) {
+      setError('Tu sesión venció. Inicia sesión de nuevo para proponer un precio.');
+      return;
+    }
+    if (!online) {
+      setError('No hay señal. Revisa tu conexión para enviar la oferta.');
       return;
     }
     if (!choferId) {
-      setError('No hay un perfil de chofer vinculado a esta cuenta.');
+      setError(mensajeErrorSencillo(new Error('No hay un perfil de chofer vinculado a esta cuenta.')));
       return;
     }
     if (!turnoActivoId) {
@@ -244,7 +252,7 @@ export const SolicitudesDisponibles: React.FC = () => {
         {mensaje && <p role="status" className="rounded-lg bg-green-50 p-3 text-green-900">{mensaje}</p>}
         {!online && (
           <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900">
-            Sin conexión: no puedes enviar ofertas.
+            No hay señal. Revisa tu conexión para enviar ofertas.
           </p>
         )}
 

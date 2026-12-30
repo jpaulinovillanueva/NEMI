@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../hooks';
 import { supabase } from '../../config/supabase';
 import { offlineDb } from '../../services/offline/database';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { viajeService } from '../../services/viaje';
 import { useViajeStore, useAuthStore } from '../../stores';
 import type { SolicitudViaje, Viaje, Zona } from '../../types/database';
@@ -15,12 +16,10 @@ interface PuntoMapa {
 }
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    const message = error.message;
-    if (typeof message === 'string' && message.trim()) return message;
-  }
-  return 'Ocurrió un error inesperado';
+  return mensajeErrorSencillo(
+    error,
+    'No se pudo completar la solicitud. Revisa los datos e inténtalo de nuevo.',
+  );
 }
 
 function isNetworkFailure(error: unknown): boolean {

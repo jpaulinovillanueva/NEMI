@@ -4,6 +4,7 @@ import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { useAuthStore } from '../../stores';
 import { offlineDb } from '../../services/offline/database';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { viajeService } from '../../services/viaje';
 import {
   mandadoService,
@@ -41,7 +42,10 @@ interface ContactoMandado {
 }
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Ocurrió un error inesperado.';
+  return mensajeErrorSencillo(
+    error,
+    'No se pudo completar el mandado. Revisa los datos e inténtalo de nuevo.',
+  );
 }
 
 function isNetworkFailure(error: unknown): boolean {
@@ -374,7 +378,7 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
       return;
     }
     if (compra && selectedCommerce && !selectedCommerce.abierto) {
-      setError('Este comercio está cerrado y no puede recibir mandados nuevos.');
+      setError('El comercio está cerrado y no puede recibir pedidos nuevos. Elige otro o inténtalo cuando abra.');
       return;
     }
 

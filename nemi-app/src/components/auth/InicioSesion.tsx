@@ -1,11 +1,20 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { authService } from '../../services/auth';
 import { rolService } from '../../services/rol';
 import { useAuthStore } from '../../stores';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 
 export const InicioSesion: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = location.state;
+  const mensajeAuth = typeof routeState === 'object'
+    && routeState !== null
+    && 'mensajeAuth' in routeState
+    && typeof routeState.mensajeAuth === 'string'
+    ? routeState.mensajeAuth
+    : null;
   const setUsuario = useAuthStore(state => state.setUsuario);
   const setPerfil = useAuthStore(state => state.setPerfil);
   const setTipoUsuario = useAuthStore(state => state.setTipoUsuario);
@@ -13,7 +22,9 @@ export const InicioSesion: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mostrarContrasena, setMostrarContrasena] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    mensajeAuth ? mensajeErrorSencillo(mensajeAuth) : null,
+  );
   const [cargando, setCargando] = useState(false);
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -31,8 +42,11 @@ export const InicioSesion: React.FC = () => {
       setTipoUsuario(perfil.tipo_usuario);
       if (perfil.region_id) setRegionId(perfil.region_id);
       navigate(rolService.obtenerRutaDashboard(perfil.tipo_usuario), { replace: true });
-    } catch {
-      setError('No pudimos iniciar sesión. Revisa tu correo y contraseña e inténtalo otra vez.');
+    } catch (caught) {
+      setError(mensajeErrorSencillo(
+        caught,
+        'No pudimos iniciar sesión. Revisa tu correo y contraseña e inténtalo otra vez.',
+      ));
     } finally {
       setCargando(false);
     }

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../config/supabase';
 import { useAuth } from '../../hooks';
 import { repartidorService } from '../../services/repartidor';
+import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import type { Pedido } from '../../types/database';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { Loading } from '../common/States';
@@ -59,8 +60,10 @@ export const AsignacionesReparto: React.FC = () => {
       const pedidosPorId = new Map([...activos, ...historial].map(pedido => [pedido.id, pedido]));
       setPedidos(Array.from(pedidosPorId.values()));
     } catch (err) {
-      const mensajeError = err instanceof Error ? err.message : 'Error cargando pedidos asignados';
-      setError(mensajeError);
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudieron cargar tus entregas. Revisa tu conexión e inténtalo de nuevo.',
+      ));
       console.error('Error cargando pedidos de reparto:', err);
     } finally {
       setLoading(false);
@@ -84,8 +87,10 @@ export const AsignacionesReparto: React.FC = () => {
       setPedidoSeleccionado(null);
       setEstadoSeleccionado(null);
     } catch (err) {
-      const mensajeError = err instanceof Error ? err.message : 'Error actualizando el estado del pedido';
-      setError(mensajeError);
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudo actualizar el pedido. Revisa los datos e inténtalo de nuevo.',
+      ));
     } finally {
       setActualizando(false);
     }
@@ -105,8 +110,10 @@ export const AsignacionesReparto: React.FC = () => {
       setMensaje(`Cobro registrado. Cambio: $${resultado.cambio.toFixed(2)}.`);
       await cargarPedidos();
     } catch (err) {
-      const mensajeError = err instanceof Error ? err.message : 'Error registrando el cobro';
-      setError(mensajeError);
+      setError(mensajeErrorSencillo(
+        err,
+        'No se pudo registrar el cobro. Revisa el monto e inténtalo de nuevo.',
+      ));
     } finally {
       setCobrandoPedidoId(null);
     }

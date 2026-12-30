@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 const { authState } = vi.hoisted(() => ({
   authState: { usuario: null as { id: string } | null, cargando: true, error: null as string | null },
@@ -23,6 +23,17 @@ const profile = {
   actualizado_en: '2026-01-01T00:00:00Z',
 };
 
+function LoginRoute() {
+  const state = useLocation().state;
+  const mensajeAuth = typeof state === 'object'
+    && state !== null
+    && 'mensajeAuth' in state
+    && typeof state.mensajeAuth === 'string'
+    ? state.mensajeAuth
+    : '';
+  return <p>Pantalla de inicio de sesión {mensajeAuth}</p>;
+}
+
 function renderProtectedRoute() {
   return render(
     <MemoryRouter initialEntries={['/protected']}>
@@ -35,7 +46,7 @@ function renderProtectedRoute() {
             </ProtectedRoute>
           )}
         />
-        <Route path="/login" element={<p>Pantalla de inicio de sesión</p>} />
+        <Route path="/login" element={<LoginRoute />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -58,7 +69,14 @@ describe('ProtectedRoute: autorización visible', () => {
   it('redirige al login cuando la sesión restaurada no tiene usuario', () => {
     authState.cargando = false;
     renderProtectedRoute();
-    expect(screen.getByText('Pantalla de inicio de sesión')).toBeInTheDocument();
+    expect(screen.getByText(/Pantalla de inicio de sesión/)).toBeInTheDocument();
+  });
+
+  it('explica que la sesión venció y permite volver a iniciar sesión', () => {
+    authState.cargando = false;
+    authState.error = 'JWT expired';
+    renderProtectedRoute();
+    expect(screen.getByText(/Tu sesión venció\. Inicia sesión de nuevo para continuar\./)).toBeInTheDocument();
   });
 
   it('espera el perfil del usuario actual sin mostrar el contenido protegido', () => {
@@ -74,7 +92,19 @@ describe('ProtectedRoute: autorización visible', () => {
     authState.cargando = false;
     useAuthStore.getState().setError('profile query failed');
     renderProtectedRoute();
-    expect(screen.getByRole('alert')).toHaveTextContent('profile query failed');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudo cargar tu perfil. Revisa tu conexión o inicia sesión de nuevo.',
+    );
+    expect(document.body.textContent).not.toContain('profile query failed');
+  });
+
+  it('mantiene visible una denegación de seguridad con instrucciones claras', () => {
+    authState.usuario = { id: 'user-1' };
+    authState.cargando = false;
+    useAuthStore.getState().setError('permission denied for profile');
+    renderProtectedRoute();
+    expect(screen.getByRole('alert')).toHaveTextContent('No tienes permiso');
+    expect(document.body.textContent).not.toContain('permission denied');
   });
 
   it('renderiza contenido solo cuando el perfil del usuario tiene el rol permitido', () => {
