@@ -233,25 +233,31 @@ export const SolicitudesDisponibles: React.FC = () => {
             {solicitudes.map(solicitud => {
               const resultadoRango = rangos[solicitud.id];
               const rango = resultadoRango?.rango;
+              const precioPorPlaza = Number(precios[solicitud.id]);
+              const tienePrecioValido = Number.isFinite(precioPorPlaza) && precioPorPlaza > 0;
+              const totalPropuesto = tienePrecioValido
+                ? formatoPrecio(precioPorPlaza * (solicitud.plazas_ocupadas ?? 0))
+                : null;
               return (
                 <article key={solicitud.id} className="space-y-4 rounded-lg border-l-4 border-amber-500 bg-white p-4 shadow-md">
                 <h3 className="font-bold text-lg text-gray-800">Nueva solicitud</h3>
-                <div className="space-y-2">
+                <section aria-label="Ruta y plazas de la solicitud" className="space-y-3 rounded-xl bg-amber-50 p-4">
                   <div>
-                    <p className="text-sm text-gray-500">Origen</p>
-                    <p className="font-semibold text-gray-800">{solicitud.origen_referencia}</p>
+                    <p className="text-sm font-semibold text-gray-600">Punto de recogida</p>
+                    <p className="text-xl font-bold text-gray-950">{solicitud.origen_referencia}</p>
                   </div>
                   <div>
-                    <p className="text-sm text-gray-500">Destino</p>
-                    <p className="font-semibold text-gray-800">{solicitud.destino_referencia}</p>
+                    <p className="text-sm font-semibold text-gray-600">Destino</p>
+                    <p className="text-xl font-bold text-gray-950">{solicitud.destino_referencia}</p>
                   </div>
-                  <p className="text-sm text-gray-700">
-                    {solicitud.plazas_ocupadas ?? 0} plazas ocupadas · {solicitud.bebes_sin_plaza} bebés sin plaza
+                  <p className="text-lg font-bold text-gray-900">
+                    {solicitud.plazas_ocupadas ?? 0} plazas ocupadas · {solicitud.bebes_sin_plaza}{' '}
+                    {solicitud.bebes_sin_plaza === 1 ? 'bebé' : 'bebés'} sin plaza (no se cobran)
                   </p>
                   <p className="text-sm text-gray-700">
                     Distancia estimada: {Number(solicitud.distancia_estimada).toFixed(1)} km
                   </p>
-                </div>
+                </section>
 
                 <div className="rounded bg-blue-50 p-3 text-sm text-blue-900">
                   {!tipoVehiculoActivo
@@ -280,12 +286,24 @@ export const SolicitudesDisponibles: React.FC = () => {
                       disabled={!online || ofertandoId === solicitud.id}
                     />
                   </label>
-                  {Number.isFinite(Number(precios[solicitud.id])) && Number(precios[solicitud.id]) > 0 && (
-                    <p className="text-sm font-semibold text-gray-800">
-                      Total propuesto: {formatoPrecio(Number(precios[solicitud.id]) * (solicitud.plazas_ocupadas ?? 0))}
-                      {' '}({solicitud.plazas_ocupadas ?? 0} plazas; bebés sin plaza no se cobran)
-                    </p>
-                  )}
+                  <section aria-label="Total y pago de la solicitud" className="space-y-3 rounded-xl border-2 border-green-300 bg-green-50 p-4">
+                    <h4 className="text-lg font-bold text-green-950">Antes de enviar tu oferta</h4>
+                    <dl className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-sm font-medium text-gray-700">Precio por plaza</dt>
+                        <dd className="text-2xl font-extrabold text-gray-950">
+                          {tienePrecioValido ? formatoPrecio(precioPorPlaza) : 'Escribe el precio'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-sm font-medium text-gray-700">Total propuesto</dt>
+                        <dd className="text-2xl font-extrabold text-gray-950">
+                          {totalPropuesto ?? 'Se calcula al ingresar el precio'}
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className="text-lg font-bold text-green-950">El pasajero paga en efectivo al chofer.</p>
+                  </section>
                   <label className="flex items-center gap-2 text-sm text-gray-700">
                     <input
                       type="checkbox"

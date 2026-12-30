@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -18,6 +18,9 @@ const { hooksMock, supabaseMock, viajeServiceMock, comisionServiceMock, mandadoS
     obtenerSolicitudesPendientes: vi.fn(),
     obtenerRangoPrecio: vi.fn(),
     proponerPrecio: vi.fn(),
+    obtenerViajePasajero: vi.fn(),
+    obtenerIdentidadChoferViaje: vi.fn(),
+    suscribirCambiosViaje: vi.fn(),
   },
   comisionServiceMock: { obtenerResumen: vi.fn() },
   mandadoServiceMock: {
@@ -42,6 +45,7 @@ import { CalificarPasajero } from '../../src/components/chofer/CalificarPasajero
 import { CerrarTurno } from '../../src/components/chofer/CerrarTurno';
 import { HistorialChofer } from '../../src/components/chofer/HistorialChofer';
 import { ViajeEnProgreso } from '../../src/components/chofer/ViajeEnProgreso';
+import { ViajeActivo } from '../../src/components/pasajero/ViajeActivo';
 import { MandadoEnProgreso } from '../../src/components/common/MandadoEnProgreso';
 import { queuePostgrestResponses } from '../helpers/postgrest-mock';
 
@@ -106,6 +110,9 @@ beforeEach(() => {
   });
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'driver-1' } });
   viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([]);
+  viajeServiceMock.obtenerViajePasajero.mockResolvedValue(null);
+  viajeServiceMock.obtenerIdentidadChoferViaje.mockResolvedValue(null);
+  viajeServiceMock.suscribirCambiosViaje.mockReturnValue({ unsubscribe: vi.fn() });
   viajeServiceMock.obtenerZonas.mockResolvedValue([
     { id: 'zone-origin', nombre: 'Centro' },
     { id: 'zone-destination', nombre: 'Clínica' },
@@ -188,7 +195,8 @@ describe('SolicitudesDisponibles', () => {
   });
 
   it('muestra la mediana como sugerencia editable y propone el total por plazas ocupadas', async () => {
-    viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([request]);
+    const requestWithSeats = { ...request, plazas_ocupadas: 2, bebes_sin_plaza: 1 };
+    viajeServiceMock.obtenerSolicitudesPendientes.mockResolvedValue([requestWithSeats]);
     viajeServiceMock.obtenerRangoPrecio.mockResolvedValue({
       cantidad_observaciones: 12,
       mediana: 42,
@@ -205,14 +213,20 @@ describe('SolicitudesDisponibles', () => {
     const user = userEvent.setup();
     renderAt('/chofer/solicitudes-disponibles', <SolicitudesDisponibles />);
 
-    expect(await screen.findByText('Centro')).toBeInTheDocument();
+    const route = await screen.findByRole('region', { name: 'Ruta y plazas de la solicitud' });
+    expect(route).toHaveTextContent('Centro');
+    expect(route).toHaveTextContent('Clínica');
+    expect(route).toHaveTextContent('2 plazas ocupadas · 1 bebé sin plaza (no se cobran)');
     expect(screen.getByText('Distancia estimada: 3.2 km')).toBeInTheDocument();
     expect(await screen.findByText(/mediana de 12 viajes pagados/)).toBeInTheDocument();
     const priceInput = screen.getByLabelText('Tu precio por pasajero (MXN)');
     expect(priceInput).toHaveValue(42);
+    const paymentSummary = screen.getByRole('region', { name: 'Total y pago de la solicitud' });
+    expect(paymentSummary).toHaveTextContent('$84.00');
+    expect(paymentSummary).toHaveTextContent('El pasajero paga en efectivo al chofer.');
     await user.clear(priceInput);
     await user.type(priceInput, '45');
-    expect(screen.getByText(/Total propuesto:/)).toHaveTextContent('45');
+    expect(paymentSummary).toHaveTextContent('$90.00');
     await user.click(screen.getByRole('button', { name: 'Proponer precio por plaza' }));
 
     expect(await screen.findByText('Oferta enviada al pasajero. El viaje solo se crea cuando confirme.'))
@@ -235,6 +249,57 @@ describe('SolicitudesDisponibles', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No tienes un turno activo. Inicia turno antes de ofertar.');
     expect(viajeServiceMock.proponerPrecio).not.toHaveBeenCalled();
     logError.mockRestore();
+  });
+});
+
+describe('identidad del chofer para el pasajero', () => {
+  it('muestra foto, nombre, calificación y datos de vehículo reconocibles en su viaje asignado', async () => {
+    hooksMock.useAuth.mockReturnValue({ usuario: { id: 'passenger-1' } });
+    viajeServiceMock.obtenerViajePasajero.mockResolvedValue({
+      id: 'ride-assigned-1',
+      pasajero_id: 'passenger-1',
+      chofer_id: 'driver-role-1',
+      turno_chofer_id: 'shift-1',
+      vehiculo_id: 'vehicle-1',
+      estado: 'asignado',
+      creado_en: '2026-12-01T10:00:00Z',
+      origen_referencia: 'Centro',
+      destino_referencia: 'Clínica',
+      distancia_km: 3.2,
+      tarifa_base: 15,
+      tarifa_por_km: 6,
+      tarifa_total: 34.2,
+      tarifa_chofer: 30,
+      tarifa_plataforma: 4.2,
+      total_acordado: 34.2,
+      regla_precio_version: 'pasajero_v1',
+      precio_por_pasajero: 34.2,
+      plazas_ocupadas: 1,
+      bebes_sin_plaza: 0,
+      actualizado_en: '2026-12-01T10:00:00Z',
+    });
+    viajeServiceMock.obtenerIdentidadChoferViaje.mockResolvedValue({
+      nombre: 'Ana Chofer',
+      foto_perfil: 'https://nemi.test/ana.jpg',
+      calificacion_promedio: 4.8,
+      cantidad_calificaciones: 12,
+      numero_economico: 'N-204',
+      color: 'Azul',
+      placa: null,
+    });
+    renderAt('/pasajero/viaje/ride-assigned-1', <ViajeActivo />, '/pasajero/viaje/:id');
+
+    const identity = await screen.findByRole('region', { name: 'Identificación del chofer' });
+    expect(within(identity).getByRole('img', { name: 'Foto de Ana Chofer' })).toHaveAttribute(
+      'src',
+      'https://nemi.test/ana.jpg',
+    );
+    expect(identity).toHaveTextContent('Ana Chofer');
+    expect(identity).toHaveTextContent('4.8 de 5 · 12 calificaciones');
+    expect(identity).toHaveTextContent('N-204');
+    expect(identity).toHaveTextContent('Azul');
+    expect(identity).toHaveTextContent('Sin placa');
+    expect(viajeServiceMock.obtenerIdentidadChoferViaje).toHaveBeenCalledWith('ride-assigned-1');
   });
 });
 

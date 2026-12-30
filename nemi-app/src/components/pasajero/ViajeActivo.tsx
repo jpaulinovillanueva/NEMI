@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from '../../hooks';
-import { viajeService } from '../../services/viaje';
+import { viajeService, type IdentidadChoferViaje } from '../../services/viaje';
 import type { Viaje } from '../../types/database';
 import { NavBar } from '../common/NavBar';
 import { ErrorState, Loading } from '../common/States';
@@ -50,6 +50,8 @@ export const ViajeActivo: React.FC = () => {
   const { usuario } = useAuth();
   const usuarioId = usuario?.id;
   const [viaje, setViaje] = useState<Viaje | null>(null);
+  const [identidadChofer, setIdentidadChofer] = useState<IdentidadChoferViaje | null>(null);
+  const [errorIdentidad, setErrorIdentidad] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actualizando, setActualizando] = useState(false);
@@ -76,6 +78,22 @@ export const ViajeActivo: React.FC = () => {
       viajeActual.current = resultado;
       setViaje(resultado);
       setError(null);
+      if (resultado.chofer_id) {
+        try {
+          const identity = await viajeService.obtenerIdentidadChoferViaje(resultado.id);
+          if (generation !== requestGeneration.current) return false;
+          setIdentidadChofer(identity);
+          setErrorIdentidad(identity ? null : 'Los datos del chofer aún no están disponibles.');
+        } catch (caught) {
+          if (generation !== requestGeneration.current) return false;
+          console.warn('Error consultando la identidad del chofer:', caught);
+          setIdentidadChofer(null);
+          setErrorIdentidad('No se pudo cargar la identificación del chofer.');
+        }
+      } else {
+        setIdentidadChofer(null);
+        setErrorIdentidad(null);
+      }
       return true;
     } catch (caught) {
       if (generation !== requestGeneration.current) return false;
@@ -93,6 +111,8 @@ export const ViajeActivo: React.FC = () => {
     requestGeneration.current += 1;
     viajeActual.current = null;
     setViaje(null);
+    setIdentidadChofer(null);
+    setErrorIdentidad(null);
     setError(null);
     setCargando(true);
 
@@ -228,6 +248,60 @@ export const ViajeActivo: React.FC = () => {
             {actualizando ? 'Actualizando…' : 'Actualizar estado'}
           </button>
         </section>
+
+        {viaje.chofer_id && (
+          identidadChofer ? (
+            <section
+              aria-label="Identificación del chofer"
+              className="space-y-4 rounded-2xl border-2 border-green-800 bg-white p-5 shadow-md"
+            >
+              <h2 className="text-2xl font-extrabold text-green-950">Tu chofer</h2>
+              <p className="text-lg font-semibold text-gray-700">Reconócelo al llegar.</p>
+              <div className="flex items-center gap-5">
+                {identidadChofer.foto_perfil ? (
+                  <img
+                    src={identidadChofer.foto_perfil}
+                    alt={`Foto de ${identidadChofer.nombre}`}
+                    className="h-28 w-28 shrink-0 rounded-full border-4 border-green-200 object-cover"
+                  />
+                ) : (
+                  <div
+                    aria-label="Foto del chofer no disponible"
+                    className="flex h-28 w-28 shrink-0 items-center justify-center rounded-full border-4 border-green-200 bg-gray-100 text-center text-sm font-semibold text-gray-600"
+                  >
+                    Foto no disponible
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="break-words text-3xl font-extrabold text-gray-950">{identidadChofer.nombre}</p>
+                  <p className="mt-2 text-lg font-bold text-amber-800">
+                    {identidadChofer.cantidad_calificaciones > 0 && identidadChofer.calificacion_promedio !== null
+                      ? `★ ${Number(identidadChofer.calificacion_promedio).toFixed(1)} de 5 · ${identidadChofer.cantidad_calificaciones} calificaciones`
+                      : 'Sin calificaciones todavía'}
+                  </p>
+                </div>
+              </div>
+              <dl className="grid gap-3 rounded-xl bg-green-50 p-4 text-lg sm:grid-cols-3">
+                <div>
+                  <dt className="text-sm font-medium text-gray-600">Número económico</dt>
+                  <dd className="font-extrabold">{identidadChofer.numero_economico?.trim() || 'No registrado'}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm font-medium text-gray-600">Color</dt>
+                  <dd className="font-extrabold">{identidadChofer.color?.trim() || 'No registrado'}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm font-medium text-gray-600">Placa</dt>
+                  <dd className="font-extrabold">{identidadChofer.placa?.trim() || 'Sin placa'}</dd>
+                </div>
+              </dl>
+            </section>
+          ) : (
+            <section role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
+              {errorIdentidad ?? 'Cargando la identificación del chofer...'}
+            </section>
+          )
+        )}
 
         <section className="rounded-lg bg-white p-6 shadow-md">
           <h2 className="text-lg font-bold text-gray-900">Ruta</h2>

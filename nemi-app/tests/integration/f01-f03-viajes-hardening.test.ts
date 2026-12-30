@@ -43,6 +43,7 @@ async function createTurn(userKey: UserKey, estado: 'activo' | 'finalizado') {
 interface TripOptions {
   driver?: UserKey | null;
   turnId?: string | null;
+  vehicleId?: string | null;
   regionId?: string | null;
   estado?: string;
   version?: string | null;
@@ -60,16 +61,16 @@ async function createTrip(options: TripOptions = {}) {
        pasajero_id, chofer_id, turno_chofer_id, region_id, origen_lat, origen_lng, origen_referencia,
        destino_lat, destino_lng, destino_referencia, distancia_km,
        tarifa_base, tarifa_por_km, tarifa_total, tarifa_chofer, tarifa_plataforma, estado, regla_precio_version,
-       plazas_ocupadas, precio_por_pasajero, total_acordado, incremento_nocturno_total
+       plazas_ocupadas, precio_por_pasajero, total_acordado, incremento_nocturno_total, vehiculo_id
      ) VALUES ($1, $2, $3, $4, 18.7881, -98.9032, 'Fixture F01-F03', 18.7891, -98.9042, 'Destino fixture',
        1, 15, 6, 21, 18, 3, $5, $6::varchar,
        CASE WHEN $6::varchar IS NULL THEN NULL ELSE 1 END,
        CASE WHEN $6::varchar IS NULL THEN NULL ELSE 40 END,
        CASE WHEN $6::varchar IS NULL THEN NULL ELSE 40 END,
-       CASE WHEN $6::varchar IS NULL THEN NULL ELSE 0 END)
+       CASE WHEN $6::varchar IS NULL THEN NULL ELSE 0 END, $7)
      RETURNING id`,
     [passenger.rows[0].id, driverId, options.turnId ?? null, regionId, options.estado ?? 'asignado',
-      options.version === undefined ? null : options.version],
+      options.version === undefined ? null : options.version, options.vehicleId ?? null],
   );
   tripIds.push(trip.rows[0].id);
   return trip.rows[0].id as string;
@@ -402,5 +403,49 @@ describe('F-03: transiciones y pago de viajes con actores no autorizados', () =>
     expect((await passenger.rpc('confirmar_pago_viaje', { p_viaje_id: active })).error?.code).toBe('22023');
     expect((await readTrip(legacy)).pago_confirmado_pasajero_en).toBeNull();
     expect((await readTrip(active)).pago_confirmado_pasajero_en).toBeNull();
+  });
+
+  it('solo el pasajero dueño del viaje puede consultar los datos mínimos del chofer asignado', async () => {
+    const turnId = await createTurn('chofer_a', 'activo');
+    const driverDetails = await driverOf('chofer_a');
+    const tripId = await createTrip({
+      driver: 'chofer_a',
+      estado: 'asignado',
+      turnId,
+      vehicleId: driverDetails.vehiculo_id,
+    });
+
+    const passenger = await getTestClient('pasajero_a');
+    const identity = await passenger.rpc('obtener_identidad_chofer_viaje', {
+      p_viaje_id: tripId,
+    });
+    expect(identity.error).toBeNull();
+    expect(identity.data).toHaveLength(1);
+    expect(identity.data[0]).toMatchObject({
+      nombre: expect.any(String),
+      cantidad_calificaciones: expect.any(Number),
+    });
+    expect(Object.keys(identity.data[0]).sort()).toEqual([
+      'calificacion_promedio',
+      'cantidad_calificaciones',
+      'color',
+      'foto_perfil',
+      'nombre',
+      'numero_economico',
+      'placa',
+    ]);
+
+    for (const key of ['pasajero_b', 'chofer_a', 'comercio_a'] as UserKey[]) {
+      const denied = await (await getTestClient(key)).rpc('obtener_identidad_chofer_viaje', {
+        p_viaje_id: tripId,
+      });
+      expect(denied.error?.code, key).toBe('42501');
+      expect(denied.data).toBeNull();
+    }
+    const anonymous = await getAnonTestClient().rpc('obtener_identidad_chofer_viaje', {
+      p_viaje_id: tripId,
+    });
+    expect(anonymous.error).not.toBeNull();
+    expect(anonymous.data).toBeNull();
   });
 });

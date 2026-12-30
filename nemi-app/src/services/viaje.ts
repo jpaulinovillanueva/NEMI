@@ -20,6 +20,16 @@ export interface CoincidenciaZona {
   coincidencia: 'zona' | 'alias';
 }
 
+export interface IdentidadChoferViaje {
+  nombre: string;
+  foto_perfil: string | null;
+  calificacion_promedio: number | null;
+  cantidad_calificaciones: number;
+  numero_economico: string | null;
+  color: string | null;
+  placa: string | null;
+}
+
 export interface RangoPrecio {
   cantidad_observaciones: number;
   mediana: number | null;
@@ -43,6 +53,18 @@ function parseOptionalPrice(value: number | string | null, field: string): numbe
   return price;
 }
 
+function esIdentidadChoferViaje(value: unknown): value is IdentidadChoferViaje {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.nombre === 'string'
+    && (typeof row.foto_perfil === 'string' || row.foto_perfil === null)
+    && (typeof row.calificacion_promedio === 'number' || row.calificacion_promedio === null)
+    && typeof row.cantidad_calificaciones === 'number'
+    && (typeof row.numero_economico === 'string' || row.numero_economico === null)
+    && (typeof row.color === 'string' || row.color === null)
+    && (typeof row.placa === 'string' || row.placa === null);
+}
+
 const TRANSICIONES_VIAJE: Record<Viaje['estado'], readonly Viaje['estado'][]> = {
   pendiente: ['asignado', 'cancelado'],
   asignado: ['en_camino', 'cancelado'],
@@ -64,6 +86,20 @@ export const viajeService = {
 
     if (error) throw error;
     return data;
+  },
+
+  async obtenerIdentidadChoferViaje(viajeId: string): Promise<IdentidadChoferViaje | null> {
+    const { data, error } = await supabase.rpc('obtener_identidad_chofer_viaje', {
+      p_viaje_id: viajeId,
+    });
+    if (error) throw error;
+    const payload: unknown = data;
+    const identity = Array.isArray(payload) ? payload[0] : payload;
+    if (identity == null) return null;
+    if (!esIdentidadChoferViaje(identity)) {
+      throw new Error('La respuesta de identidad del chofer tiene un formato inválido.');
+    }
+    return identity;
   },
 
   suscribirCambiosViaje(
