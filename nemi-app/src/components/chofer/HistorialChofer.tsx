@@ -5,7 +5,7 @@ import { useAuth } from '../../hooks';
 import { comisionService, type ResumenComision } from '../../services/comision';
 import { mandadoService } from '../../services/mandado';
 import { NavBar } from '../common/NavBar';
-import { Loading } from '../common/States';
+import { EmptyState, Loading } from '../common/States';
 import type { Mandado } from '../../types/database';
 
 interface Viaje {
@@ -325,17 +325,13 @@ export const HistorialChofer: React.FC = () => {
             ))}
           </div>
         ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-6 text-center">
-            <p className="text-green-700 font-semibold">✅ Sin viajes en este estado</p>
-          </div>
+          <EmptyState titulo="Sin viajes en este estado" mensaje="Cuando tengas viajes con este estado, aparecerán aquí." />
         )}
 
         <section className="space-y-3">
           <h2 className="text-xl font-bold text-green-900">📦 Historial de mandados</h2>
           {mandados.length === 0 ? (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
-              Sin mandados en este estado.
-            </div>
+            <EmptyState titulo="Sin mandados en este estado" mensaje="Cuando tengas mandados con este estado, aparecerán aquí." />
           ) : mandados.map(mandado => (
             <button
               type="button"

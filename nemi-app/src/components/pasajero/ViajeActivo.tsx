@@ -407,15 +407,24 @@ export const ViajeActivo: React.FC = () => {
           )}
         </section>
 
-        {(puedeCancelar || puedeCompartir || puedeCalificar) && (
+        {(esPasajero || puedeCancelar || puedeCompartir || puedeCalificar) && (
           <section className="rounded-lg bg-white p-6 shadow-md">
             <h2 className="text-lg font-bold text-gray-900">Acciones</h2>
             <div className="mt-3 space-y-3">
+              {esPasajero && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/pasajero/sos')}
+                  className="min-h-14 w-full rounded-lg bg-red-700 px-4 text-lg font-bold text-white hover:bg-red-800"
+                >
+                  SOS · Necesito ayuda urgente
+                </button>
+              )}
               {puedeCancelar && (
                 <button
                   type="button"
                   onClick={() => navigate(`/pasajero/viaje/${viaje.id}/cancelar`)}
-                  className="min-h-11 w-full rounded-lg bg-red-600 px-4 font-semibold text-white hover:bg-red-700"
+                  className="min-h-14 w-full rounded-lg bg-red-600 px-4 text-lg font-semibold text-white hover:bg-red-700"
                 >
                   Cancelar viaje
                 </button>
@@ -424,16 +433,16 @@ export const ViajeActivo: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => navigate(`/pasajero/viaje/${viaje.id}/compartir`)}
-                  className="min-h-11 w-full rounded-lg bg-blue-700 px-4 font-semibold text-white hover:bg-blue-800"
+                  className="min-h-14 w-full rounded-lg bg-blue-700 px-4 text-lg font-semibold text-white hover:bg-blue-800"
                 >
-                  Compartir viaje
+                  Compartir mi viaje
                 </button>
               )}
               {puedeCalificar && (
                 <button
                   type="button"
                   onClick={() => navigate(`/pasajero/viaje/${viaje.id}/calificar`)}
-                  className="min-h-11 w-full rounded-lg bg-amber-600 px-4 font-semibold text-white hover:bg-amber-700"
+                  className="min-h-14 w-full rounded-lg bg-amber-600 px-4 text-lg font-semibold text-white hover:bg-amber-700"
                 >
                   Calificar chofer
                 </button>

@@ -4,7 +4,7 @@ import { useAuth } from '../../hooks';
 import { comercioService } from '../../services/comercio';
 import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import { NavBar } from '../common/NavBar';
-import { Loading } from '../common/States';
+import { EmptyState, Loading } from '../common/States';
 import { useNavigate } from 'react-router-dom';
 import type { Pedido } from '../../types/database';
 
@@ -227,9 +227,16 @@ export const PedidosRecibidos: React.FC = () => {
             ))}
           </div>
         ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-6 text-center">
-            <p className="text-green-700 font-semibold">✅ Sin pedidos en este estado</p>
-          </div>
+          <EmptyState
+            titulo="Sin pedidos en este estado"
+            mensaje={filtroEstado === 'todos'
+              ? 'Cuando llegue un pedido, aparecerá aquí.'
+              : 'Prueba revisar todos los estados para encontrar el pedido.'}
+            accionLabel={filtroEstado === 'todos' ? 'Volver al panel' : 'Ver todos los pedidos'}
+            onAccion={() => filtroEstado === 'todos'
+              ? navigate('/comercio/dashboard')
+              : setFiltroEstado('todos')}
+          />
         )}
       </div>
     </div>

@@ -198,7 +198,7 @@ export const LugaresGuardados: React.FC<LugaresGuardadosProps> = ({
       {cargando ? (
         <p role="status" className="text-sm text-gray-600">Cargando tus lugares guardados...</p>
       ) : lugares.length === 0 ? (
-        <p className="text-sm text-gray-600">Todavía no tienes lugares guardados.</p>
+        <p className="text-sm text-gray-600">Todavía no tienes lugares guardados. Guarda uno para llenar este punto más rápido.</p>
       ) : (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {lugares.map(lugar => {
@@ -237,9 +237,11 @@ export const LugaresGuardados: React.FC<LugaresGuardadosProps> = ({
           setMensaje(null);
         }}
         disabled={!puedeGuardar || guardando}
-        className="min-h-12 rounded-lg border border-emerald-800 px-4 py-2 font-semibold text-emerald-900 hover:bg-emerald-50 disabled:opacity-50"
+        className={`rounded-lg border border-emerald-800 px-4 py-3 font-semibold text-emerald-900 hover:bg-emerald-50 disabled:opacity-50 ${
+          lugares.length === 0 ? 'min-h-14 w-full text-lg' : 'min-h-12'
+        }`}
       >
-        {formularioAbierto ? 'Cancelar guardado' : 'Guardar este lugar'}
+        {formularioAbierto ? 'Cancelar guardado' : lugares.length === 0 ? 'Guardar tu primer lugar' : 'Guardar este lugar'}
       </button>
 
       {formularioAbierto && (

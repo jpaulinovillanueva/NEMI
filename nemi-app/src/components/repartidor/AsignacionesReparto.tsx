@@ -6,7 +6,7 @@ import { repartidorService } from '../../services/repartidor';
 import { mensajeErrorSencillo } from '../../utils/userFacingError';
 import type { Pedido } from '../../types/database';
 import { ConfirmModal } from '../common/ConfirmModal';
-import { Loading } from '../common/States';
+import { EmptyState, Loading } from '../common/States';
 import { NavBar } from '../common/NavBar';
 
 type EstadoFiltro = 'todas' | 'asignado' | 'recogido' | 'en_camino' | 'entregado';
@@ -257,10 +257,12 @@ export const AsignacionesReparto: React.FC = () => {
             ))}
           </div>
         ) : (
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-6 text-center">
-            <p className="text-yellow-700 mb-2">📦 No hay pedidos en este estado</p>
-            <p className="text-gray-600 text-sm">Los pedidos asignados aparecerán aquí.</p>
-          </div>
+          <EmptyState
+            titulo="No hay pedidos en este estado"
+            mensaje="Los pedidos asignados aparecerán aquí."
+            accionLabel="Actualizar pedidos"
+            onAccion={() => void cargarPedidos()}
+          />
         )}
 
         <button

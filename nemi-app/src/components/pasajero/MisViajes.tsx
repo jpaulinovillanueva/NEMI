@@ -171,6 +171,8 @@ export const MisViajesPasajero: React.FC = () => {
           <EmptyState 
             titulo="Sin viajes"
             mensaje={`No hay viajes ${filtro === 'todos' ? '' : filtro}`}
+            accionLabel="Pedir un viaje"
+            hrefAccion="/pasajero/solicitar-viaje"
           />
         ) : (
           <div className="space-y-3">
@@ -227,7 +229,12 @@ export const MisViajesPasajero: React.FC = () => {
         <section className="space-y-3">
           <h2 className="text-xl font-bold text-green-900">Mis mandados</h2>
           {mandados.length === 0 ? (
-            <EmptyState titulo="Sin mandados" mensaje={`No hay mandados ${filtro === 'todos' ? '' : filtro}.`} />
+            <EmptyState
+              titulo="Sin mandados"
+              mensaje={`No hay mandados ${filtro === 'todos' ? '' : filtro}.`}
+              accionLabel="Pedir un mandado"
+              hrefAccion="/pasajero/mandados"
+            />
           ) : mandados.map(mandado => (
             <button
               type="button"

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ConfirmModal } from '../../src/components/common/ConfirmModal';
 import { AccessDenied, EmptyState, ErrorState, Loading } from '../../src/components/common/States';
 
@@ -24,15 +25,55 @@ describe('estados comunes', () => {
   });
 
   it('muestra el estado vacío y el aviso de acceso denegado', () => {
-    const { rerender } = render(<EmptyState titulo="Sin viajes" mensaje="Aún no tienes viajes" />);
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/pasajero/viajes']}>
+        <EmptyState titulo="Sin viajes" mensaje="Aún no tienes viajes" />
+      </MemoryRouter>,
+    );
     expect(screen.getByText('📭')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Sin viajes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Volver al inicio' })).toBeInTheDocument();
 
-    rerender(<EmptyState icono="🚗" titulo="Sin viajes" mensaje="Aún no tienes viajes" />);
+    rerender(
+      <MemoryRouter initialEntries={['/pasajero/viajes']}>
+        <EmptyState icono="🚗" titulo="Sin viajes" mensaje="Aún no tienes viajes" />
+      </MemoryRouter>,
+    );
     expect(screen.getByText('🚗')).toBeInTheDocument();
 
     rerender(<AccessDenied />);
     expect(screen.getByRole('heading', { name: 'Acceso denegado' })).toBeInTheDocument();
+  });
+
+  it('lleva al panel del rol desde el estado vacío', () => {
+    render(
+      <MemoryRouter initialEntries={['/comercio/pedidos']}>
+        <Routes>
+          <Route path="/comercio/pedidos" element={<EmptyState titulo="Sin pedidos" mensaje="Aún no hay pedidos." />} />
+          <Route path="/comercio/dashboard" element={<p>Panel del comercio</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Volver al inicio' }));
+    expect(screen.getByText('Panel del comercio')).toBeInTheDocument();
+  });
+
+  it('usa la acción indicada por la pantalla', () => {
+    const onAccion = vi.fn();
+    render(
+      <MemoryRouter initialEntries={['/pasajero/viajes']}>
+        <EmptyState
+          titulo="Sin viajes"
+          mensaje="Aún no tienes viajes."
+          accionLabel="Pedir viaje"
+          onAccion={onAccion}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir viaje' }));
+    expect(onAccion).toHaveBeenCalledOnce();
   });
 });
 

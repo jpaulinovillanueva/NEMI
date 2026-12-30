@@ -475,7 +475,21 @@ export const SolicitarViaje: React.FC = () => {
         </section>
       )}
 
-      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error}</div>}
+      {error && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
+          <p>{error}</p>
+          {error.startsWith('No hay choferes en línea') && (
+            <button
+              type="button"
+              onClick={() => void handleSolicitar()}
+              disabled={cargando || solicitudPendiente}
+              className="mt-4 min-h-14 w-full rounded-lg bg-green-800 px-5 text-lg font-bold text-white hover:bg-green-900 disabled:opacity-50"
+            >
+              Volver a intentar
+            </button>
+          )}
+        </div>
+      )}
       {lugaresGuardados.error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
           No se pudieron cargar tus lugares guardados: {lugaresGuardados.error}

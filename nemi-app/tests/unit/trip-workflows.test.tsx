@@ -284,6 +284,20 @@ describe('solicitar viaje', () => {
     }));
   });
 
+  it('ofrece guardar el primer lugar con un botón grande cuando no hay lugares guardados', async () => {
+    lugarGuardadoServiceMock.listar.mockResolvedValue([]);
+    const user = userEvent.setup();
+    renderRequest();
+
+    const originPlaces = await screen.findByRole('region', { name: 'Lugares guardados para Punto de partida' });
+    const saveFirstPlace = within(originPlaces).getByRole('button', { name: 'Guardar tu primer lugar' });
+    expect(saveFirstPlace).toHaveClass('min-h-14');
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Casa junto a la plaza');
+    await user.click(screen.getByRole('button', { name: 'Elegir ubicación Punto de partida' }));
+    await user.click(saveFirstPlace);
+    expect(within(originPlaces).getByRole('combobox', { name: 'Nombre del lugar' })).toBeInTheDocument();
+  });
+
   it('muestra errores del servicio y desbloquea el formulario', async () => {
     viajeServiceMock.crearSolicitud.mockRejectedValue(new Error('Servicio no disponible'));
     const user = userEvent.setup();
@@ -295,6 +309,22 @@ describe('solicitar viaje', () => {
 
     expect(await screen.findByText('El servicio no está disponible por ahora. Espera un momento y vuelve a intentarlo.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Solicitar viaje' })).toBeEnabled();
+  });
+
+  it('permite reintentar cuando no hay choferes en línea', async () => {
+    viajeServiceMock.crearSolicitud.mockRejectedValue(new Error('no drivers available'));
+    const user = userEvent.setup();
+    renderRequest();
+    await screen.findByRole('combobox', { name: 'Zona de origen' });
+    await user.type(screen.getByLabelText('Referencia Punto de partida'), 'Casa');
+    await user.type(screen.getByLabelText('Referencia Destino'), 'Mercado');
+    await user.click(screen.getByRole('button', { name: 'Solicitar viaje' }));
+
+    expect(await screen.findByText('No hay choferes en línea por ahora. Espera un poco y vuelve a intentarlo.')).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: 'Volver a intentar' });
+    expect(retry).toHaveClass('min-h-14');
+    await user.click(retry);
+    await waitFor(() => expect(viajeServiceMock.crearSolicitud).toHaveBeenCalledTimes(2));
   });
 
   it('muestra solo el mensaje en español de un error PostgREST plano', async () => {
