@@ -233,7 +233,15 @@ export const ViajeActivo: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <NavBar titulo="Detalles del viaje" mostrarRetorno />
+      <NavBar
+        titulo="Detalles del viaje"
+        mostrarRetorno
+        ayudaContexto={{
+          tipo: 'viaje',
+          id: viaje.id,
+          resumen: `${viaje.estado}; ${viaje.origen_referencia} → ${viaje.destino_referencia}`,
+        }}
+      />
 
       <main className="max-w-2xl mx-auto p-4 space-y-6">
         {error && (

@@ -963,7 +963,15 @@ export const MandadoEnProgreso: React.FC<MandadoEnProgresoProps> = ({ modo = 'de
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <NavBar titulo="Detalle del mandado" mostrarRetorno />
+      <NavBar
+        titulo="Detalle del mandado"
+        mostrarRetorno
+        ayudaContexto={{
+          tipo: 'mandado',
+          id: mandado.id,
+          resumen: `${etiquetasEstado[mandado.estado]}; ${mandado.origen_referencia} → ${mandado.destino_referencia}`,
+        }}
+      />
       <main className="mx-auto max-w-2xl space-y-4 p-4 pb-24">
         <section className="space-y-2 rounded-lg bg-white p-4 shadow">
           <div className="flex items-start justify-between gap-3">

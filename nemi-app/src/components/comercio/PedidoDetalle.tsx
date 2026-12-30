@@ -125,7 +125,14 @@ export const PedidoDetalle: React.FC = () => {
 
   return (
     <div className="bg-gray-50 min-h-screen">
-      <NavBar titulo="Detalle del Pedido" />
+      <NavBar
+        titulo="Detalle del Pedido"
+        ayudaContexto={{
+          tipo: 'pedido',
+          id: pedido.id,
+          resumen: `${labels[pedido.estado] || pedido.estado}; total $${pedido.total_pedido.toFixed(2)}`,
+        }}
+      />
 
       <div className="max-w-2xl mx-auto p-4 space-y-6">
         <div className="bg-white rounded-lg shadow-md p-6">

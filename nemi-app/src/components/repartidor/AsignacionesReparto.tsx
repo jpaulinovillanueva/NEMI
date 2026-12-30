@@ -178,6 +178,21 @@ export const AsignacionesReparto: React.FC = () => {
                   <p><strong>Entrega:</strong> {pedido.cliente_referencia}</p>
                   <p><strong>Total:</strong> ${pedido.total_pedido.toFixed(2)}</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/ayuda', {
+                    state: {
+                      contexto: {
+                        tipo: 'pedido',
+                        id: pedido.id,
+                        resumen: `${LABEL_ESTADO[pedido.estado] ?? pedido.estado}; total $${pedido.total_pedido.toFixed(2)}`,
+                      },
+                    },
+                  })}
+                  className="min-h-11 rounded-lg border border-green-800 px-4 font-semibold text-green-900"
+                >
+                  Reportar problema de este pedido
+                </button>
 
                 <div className="bg-blue-50 rounded-lg p-3">
                   <p className="text-sm text-gray-600">Estado actual</p>

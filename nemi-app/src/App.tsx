@@ -115,6 +115,14 @@ function App() {
             />
             <Route path="/recuperar-contrasena" element={<RecuperarContrasena />} />
             <Route path="/nueva-contrasena" element={<NuevaContrasena />} />
+            <Route
+              path="/ayuda"
+              element={
+                <ProtectedRoute rolesPermitidos={['pasajero', 'chofer', 'comercio', 'repartidor', 'soporte', 'admin']}>
+                  <ReportarIncidencia />
+                </ProtectedRoute>
+              }
+            />
 
             {/* Pasajero routes */}
             <Route

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '../../src/stores';
 
 const { hooksMock, supabaseMock, soporteServiceMock, navigateMock } = vi.hoisted(() => ({
   hooksMock: {
@@ -33,6 +34,7 @@ import { ReportarIncidencia } from '../../src/components/pasajero/ReportarIncide
 beforeEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  useAuthStore.setState({ perfil: null });
   hooksMock.useAuth.mockReturnValue({ usuario: { id: 'commerce-user-1' } });
   soporteServiceMock.crearIncidencia.mockResolvedValue({});
   supabaseMock.from.mockImplementation((table: string) => {
@@ -154,5 +156,95 @@ describe('ReportarIncidencia', () => {
 
     expect(await screen.findByText('No se pudo enviar la incidencia: denegado')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Enviar Reporte/ })).toBeEnabled();
+  });
+
+  it('muestra ayuda y agrega al reporte los datos del pedido ya cargados', async () => {
+    useAuthStore.setState({
+      perfil: {
+        id: 'commerce-user-1',
+        email: 'comercio@example.test',
+        tipo_usuario: 'comercio',
+        nombre: 'Comercio',
+        telefono: '7770000000',
+        foto_perfil: null,
+        activo: true,
+        region_id: 'region-1',
+        zona_habitual_id: null,
+        creado_en: '2026-01-01T00:00:00Z',
+        actualizado_en: '2026-01-01T00:00:00Z',
+      },
+    });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/ayuda',
+        state: { contexto: { tipo: 'pedido', id: 'order-42', resumen: 'En camino; total $125.00' } },
+      }]}>
+        <Routes>
+          <Route path="/ayuda" element={<ReportarIncidencia />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Ayuda' })).toBeInTheDocument();
+    expect(screen.getByText('¿Cómo pago?')).toBeInTheDocument();
+    expect(screen.getByText(/Ya agregamos pedido #order-42: En camino; total \$125.00/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Otro motivo/ }));
+    await user.type(screen.getByPlaceholderText('Escribe aquí tu descripción...'), 'El pedido tiene un problema y necesito ayuda');
+    await user.click(screen.getByRole('button', { name: /Enviar Reporte/ }));
+    await user.click(screen.getByRole('button', { name: 'Sí, reportar' }));
+
+    await waitFor(() => expect(soporteServiceMock.crearIncidencia).toHaveBeenCalledWith(
+      'commerce-user-1',
+      'comercio',
+      'otro',
+      'El pedido tiene un problema y necesito ayuda\n\nContexto: pedido #order-42 — En camino; total $125.00',
+      'media',
+      { pedidoId: 'order-42', fotos: [] },
+    ));
+  });
+
+  it('incluye la referencia del mandado sin inventar un vínculo de pedido', async () => {
+    hooksMock.useAuth.mockReturnValue({ usuario: { id: 'passenger-1' } });
+    useAuthStore.setState({
+      perfil: {
+        id: 'passenger-1',
+        email: 'pasajero@example.test',
+        tipo_usuario: 'pasajero',
+        nombre: 'Cliente',
+        telefono: '7770000000',
+        foto_perfil: null,
+        activo: true,
+        region_id: 'region-1',
+        zona_habitual_id: null,
+        creado_en: '2026-01-01T00:00:00Z',
+        actualizado_en: '2026-01-01T00:00:00Z',
+      },
+    });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: '/ayuda',
+        state: { contexto: { tipo: 'mandado', id: 'errand-17', resumen: 'En camino; Casa → Mercado' } },
+      }]}>
+        <Routes>
+          <Route path="/ayuda" element={<ReportarIncidencia />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Otro motivo/ }));
+    await user.type(screen.getByPlaceholderText('Escribe aquí tu descripción...'), 'No encuentro el mandado y requiero ayuda');
+    await user.click(screen.getByRole('button', { name: /Enviar Reporte/ }));
+    await user.click(screen.getByRole('button', { name: 'Sí, reportar' }));
+
+    await waitFor(() => expect(soporteServiceMock.crearIncidencia).toHaveBeenCalledWith(
+      'passenger-1',
+      'pasajero',
+      'otro',
+      'No encuentro el mandado y requiero ayuda\n\nContexto: mandado #errand-17 — En camino; Casa → Mercado',
+      'media',
+      { fotos: [] },
+    ));
   });
 });
