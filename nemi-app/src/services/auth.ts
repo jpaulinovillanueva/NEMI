@@ -10,6 +10,15 @@ import {
 export type RolRegistroPublico = Extract<Perfil['tipo_usuario'], 'pasajero' | 'chofer' | 'comercio' | 'repartidor'>;
 type PerfilEditable = Partial<Pick<Perfil, 'nombre' | 'telefono' | 'foto_perfil'>>;
 
+export interface DatosComercioRegistro {
+  nombre_establecimiento: string;
+  lat: number;
+  lng: number;
+  direccion_local: string;
+  horario_apertura: string;
+  horario_cierre: string;
+}
+
 const ROLES_REGISTRO_PUBLICO: readonly RolRegistroPublico[] = [
   'pasajero',
   'chofer',
@@ -27,9 +36,28 @@ export const authService = {
     tipoUsuario: RolRegistroPublico,
     regionId: string,
     zonaHabitualId: string | null = null,
+    datosComercio?: DatosComercioRegistro,
   ) {
     if (!ROLES_REGISTRO_PUBLICO.includes(tipoUsuario)) {
       throw new Error('Rol no permitido para registro público');
+    }
+    if (tipoUsuario === 'comercio' && (
+      !datosComercio
+      || !datosComercio.nombre_establecimiento.trim()
+      || !datosComercio.direccion_local.trim()
+      || !Number.isFinite(datosComercio.lat)
+      || !Number.isFinite(datosComercio.lng)
+      || datosComercio.lat < -90
+      || datosComercio.lat > 90
+      || datosComercio.lng < -180
+      || datosComercio.lng > 180
+      || !datosComercio.horario_apertura
+      || !datosComercio.horario_cierre
+    )) {
+      throw new Error('Completa los datos del comercio para continuar');
+    }
+    if (tipoUsuario !== 'comercio' && datosComercio) {
+      throw new Error('Los datos del comercio solo se permiten al registrar un comercio');
     }
 
     const { data, error: signUpError } = await supabase.auth.signUp({
@@ -41,27 +69,14 @@ export const authService = {
           phone: telefono,
           user_type: tipoUsuario,
           region_id: regionId,
+          zona_habitual_id: zonaHabitualId,
+          nemi_public_signup: true,
+          ...(datosComercio ? { comercio: datosComercio } : {}),
         },
       },
     });
 
     if (signUpError) throw signUpError;
-
-    if (data.user) {
-      const { error: profileError } = await supabase.from('perfiles').insert({
-        id: data.user.id,
-        email,
-        nombre,
-        telefono,
-        tipo_usuario: tipoUsuario,
-        region_id: regionId,
-        zona_habitual_id: zonaHabitualId,
-        activo: true,
-      });
-
-      if (profileError) throw profileError;
-    }
-
     return data;
   },
 

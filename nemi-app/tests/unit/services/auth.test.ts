@@ -23,6 +23,7 @@ import { useAuthStore, useNotificacionStore, useUbicacionStore, useViajeStore } 
 import { queuePostgrestResponses } from '../../helpers/postgrest-mock';
 
 const user = { id: 'auth-user-1', email: 'passenger@nemi.test' };
+const session = { access_token: 'test-access-token', refresh_token: 'test-refresh-token', user };
 const profile = {
   id: user.id,
   email: user.email,
@@ -51,46 +52,50 @@ afterEach(() => {
 });
 
 describe('authService', () => {
-  it('registra una cuenta de rol permitido y crea su perfil asociado', async () => {
-    supabaseMock.auth.signUp.mockResolvedValue({ data: { user }, error: null });
-    const postgrest = queuePostgrestResponses(supabaseMock, [ok()]);
+  it.each(['pasajero', 'chofer', 'comercio', 'repartidor'] as const)(
+    'solicita registro público completo para %s sin insertar el perfil desde el cliente',
+    async (role) => {
+      const datosComercio = role === 'comercio'
+        ? {
+          nombre_establecimiento: 'Tienda del Pueblo',
+          lat: 18.7,
+          lng: -98.9,
+          direccion_local: 'Frente a la plaza',
+          horario_apertura: '09:00',
+          horario_cierre: '18:00',
+        }
+        : undefined;
+      supabaseMock.auth.signUp.mockResolvedValue({ data: { user, session }, error: null });
 
-    await expect(authService.registrarse(
-      user.email,
-      'synthetic-password',
-      'Pasajero Uno',
-      '5550101',
-      'pasajero',
-      'region-jona',
-    )).resolves.toEqual({ user });
+      await expect(authService.registrarse(
+        user.email,
+        'synthetic-password',
+        'Pasajero Uno',
+        '5550101',
+        role,
+        'region-dinamica',
+        null,
+        datosComercio,
+      )).resolves.toEqual({ user, session });
 
-    expect(supabaseMock.auth.signUp).toHaveBeenCalledWith({
-      email: user.email,
-      password: 'synthetic-password',
-      options: {
-        data: {
-          full_name: 'Pasajero Uno',
-          phone: '5550101',
-          user_type: 'pasajero',
-          region_id: 'region-jona',
-        },
-      },
-    });
-    expect(postgrest.calls).toContainEqual({
-      table: 'perfiles',
-      method: 'insert',
-      args: [{
-        id: user.id,
+      expect(supabaseMock.auth.signUp).toHaveBeenCalledWith({
         email: user.email,
-        nombre: 'Pasajero Uno',
-        telefono: '5550101',
-        tipo_usuario: 'pasajero',
-        region_id: 'region-jona',
-        zona_habitual_id: null,
-        activo: true,
-      }],
-    });
-  });
+        password: 'synthetic-password',
+        options: {
+          data: {
+            full_name: 'Pasajero Uno',
+            phone: '5550101',
+            user_type: role,
+            region_id: 'region-dinamica',
+            zona_habitual_id: null,
+            nemi_public_signup: true,
+            ...(datosComercio ? { comercio: datosComercio } : {}),
+          },
+        },
+      });
+      expect(supabaseMock.from).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['soporte', 'admin', 'unexpected'])(
     'rechaza el registro con rol privilegiado o inválido (%s) antes de llamar Auth',
@@ -124,9 +129,15 @@ describe('authService', () => {
     expect(supabaseMock.from).not.toHaveBeenCalled();
   });
 
-  it('expone errores de inserción del perfil y de inicio de sesión', async () => {
-    supabaseMock.auth.signUp.mockResolvedValue({ data: { user }, error: null });
-    queuePostgrestResponses(supabaseMock, [failed('profile insert denied', '42501')]);
+  it('no intenta registrar un comercio sin datos obligatorios ni agrega datos de comercio a otro rol', async () => {
+    await expect(authService.registrarse(
+      user.email,
+      'synthetic-password',
+      'Comercio Uno',
+      '5550101',
+      'comercio',
+      'region-dinamica',
+    )).rejects.toThrow('Completa los datos del comercio para continuar');
 
     await expect(authService.registrarse(
       user.email,
@@ -134,8 +145,33 @@ describe('authService', () => {
       'Pasajero Uno',
       '5550101',
       'pasajero',
-      'region-jona',
-    )).rejects.toThrow('profile insert denied');
+      'region-dinamica',
+      null,
+      {
+        nombre_establecimiento: 'Tienda del Pueblo',
+        lat: 18.7,
+        lng: -98.9,
+        direccion_local: 'Frente a la plaza',
+        horario_apertura: '09:00',
+        horario_cierre: '18:00',
+      },
+    )).rejects.toThrow('Los datos del comercio solo se permiten al registrar un comercio');
+
+    expect(supabaseMock.auth.signUp).not.toHaveBeenCalled();
+    expect(supabaseMock.from).not.toHaveBeenCalled();
+  });
+
+  it('propaga errores de Auth y de inicio de sesión', async () => {
+    supabaseMock.auth.signUp.mockResolvedValue({ data: { user: null, session: null }, error: new Error('signup failed') });
+    await expect(authService.registrarse(
+      user.email,
+      'synthetic-password',
+      'Pasajero Uno',
+      '5550101',
+      'pasajero',
+      'region-dinamica',
+    )).rejects.toThrow('signup failed');
+    expect(supabaseMock.from).not.toHaveBeenCalled();
 
     const credentialsError = new Error('Invalid login credentials');
     supabaseMock.auth.signInWithPassword.mockResolvedValue({ data: null, error: credentialsError });

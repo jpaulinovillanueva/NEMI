@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -23,6 +23,23 @@ let geolocationDescriptor: PropertyDescriptor | undefined;
 
 vi.mock('../../src/services/auth', () => ({ authService: authServiceMock }));
 vi.mock('../../src/config/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../../src/components/common/MapPinSelector', () => ({
+  default: ({
+    onUbicacionSeleccionada,
+    onReferenciaChange,
+  }: {
+    onUbicacionSeleccionada: (lat: number, lng: number) => void;
+    onReferenciaChange: (referencia: string) => void;
+  }) => (
+    <div>
+      <button type="button" onClick={() => onUbicacionSeleccionada(18.9, -99)}>Marcar el local</button>
+      <label>
+        Referencia local
+        <input onChange={event => onReferenciaChange(event.target.value)} />
+      </label>
+    </div>
+  ),
+}));
 
 import { InicioSesion } from '../../src/components/auth/InicioSesion';
 import { RegistroForm } from '../../src/components/auth/RegistroForm';
@@ -80,11 +97,21 @@ async function fillRegistration(user: ReturnType<typeof userEvent.setup>, role: 
   await user.click(screen.getByRole('button', { name: roleLabels[role] }));
 }
 
-async function chooseRegistrationRegion(user: ReturnType<typeof userEvent.setup>) {
+async function chooseRegistrationRegion(user: ReturnType<typeof userEvent.setup>, role: string = 'pasajero') {
   await user.click(screen.getByRole('button', { name: 'Continuar' }));
   await user.click(screen.getByRole('button', { name: 'Elegir región manualmente' }));
   await user.click(await screen.findByRole('button', { name: 'Región Centro, Morelos' }));
-  await user.click(screen.getByRole('button', { name: 'Continuar con esta región' }));
+  await user.click(screen.getByRole('button', {
+    name: role === 'comercio' ? 'Continuar con los datos del comercio' : 'Continuar con esta región',
+  }));
+  if (role === 'comercio') {
+    await user.type(screen.getByLabelText('Nombre del comercio'), 'Tienda del Pueblo');
+    await user.click(screen.getByRole('button', { name: 'Marcar el local' }));
+    await user.type(screen.getByLabelText('Referencia local'), 'Frente a la plaza');
+    fireEvent.change(screen.getByLabelText('Abre a las'), { target: { value: '09:00' } });
+    fireEvent.change(screen.getByLabelText('Cierra a las'), { target: { value: '18:00' } });
+    await user.click(screen.getByRole('button', { name: 'Crear cuenta de comercio' }));
+  }
 }
 
 beforeEach(() => {
@@ -189,13 +216,13 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
     const email = `${role}@nemi.test`;
     const name = `${role[0].toUpperCase()}${role.slice(1)} local`;
     const registeredProfile = { ...profile, id: registeredUser.id, tipo_usuario: role };
-    authServiceMock.registrarse.mockResolvedValue({ user: registeredUser });
+    authServiceMock.registrarse.mockResolvedValue({ user: registeredUser, session: { user: registeredUser } });
     authServiceMock.obtenerPerfil.mockResolvedValue(registeredProfile);
     renderAt('/registro', <RegistroForm />);
 
     await screen.findByRole('button', { name: 'Pasajero' });
     await fillRegistration(user, role);
-    await chooseRegistrationRegion(user);
+    await chooseRegistrationRegion(user, role);
 
     await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent(expectedPath));
     expect(screen.getByTestId('current-path').textContent).not.toMatch(/^\/dashboard\//);
@@ -207,6 +234,16 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
       role,
       'region-jona',
       null,
+      role === 'comercio'
+        ? {
+          nombre_establecimiento: 'Tienda del Pueblo',
+          lat: 18.9,
+          lng: -99,
+          direccion_local: 'Frente a la plaza',
+          horario_apertura: '09:00',
+          horario_cierre: '18:00',
+        }
+        : undefined,
     );
     expect(useAuthStore.getState()).toMatchObject({
       usuario: registeredUser,
@@ -219,7 +256,7 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
     const user = userEvent.setup();
     const registeredUser = { id: 'new-user-2' };
     const registeredProfile = { ...profile, id: registeredUser.id, tipo_usuario: 'repartidor' as const };
-    authServiceMock.registrarse.mockResolvedValue({ user: registeredUser });
+    authServiceMock.registrarse.mockResolvedValue({ user: registeredUser, session: { user: registeredUser } });
     authServiceMock.obtenerPerfil.mockResolvedValue(registeredProfile);
     renderAt('/registro', <RegistroForm />);
 
@@ -231,9 +268,17 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
   });
 
   it.each([
-    [{ user: null }, null, 'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.'],
-    [{ user: { id: 'new-user-3' } }, null, 'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.'],
-    [{ user: { id: 'new-user-4' } }, new Error('profile fetch failed'), 'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.'],
+    [{ user: null, session: null }, null, 'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.'],
+    [
+      { user: { id: 'new-user-3' }, session: { user: { id: 'new-user-3' } } },
+      null,
+      'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.',
+    ],
+    [
+      { user: { id: 'new-user-4' }, session: { user: { id: 'new-user-4' } } },
+      new Error('profile fetch failed'),
+      'No pudimos crear tu cuenta. Revisa tus datos e inténtalo de nuevo.',
+    ],
   ])('no navega si el registro no devuelve un usuario o perfil', async (registrationResult, profileError, message) => {
     const user = userEvent.setup();
     authServiceMock.registrarse.mockResolvedValue(registrationResult);
@@ -289,7 +334,10 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
       };
       return query;
     });
-    authServiceMock.registrarse.mockResolvedValue({ user: { id: 'new-user-gps' } });
+    authServiceMock.registrarse.mockResolvedValue({
+      user: { id: 'new-user-gps' },
+      session: { user: { id: 'new-user-gps' } },
+    });
     authServiceMock.obtenerPerfil.mockResolvedValue({ ...profile, id: 'new-user-gps' });
     renderAt('/registro', <RegistroForm />);
 
@@ -308,6 +356,7 @@ describe('InicioSesion y RegistroForm con stores y servicios aislados', () => {
       'pasajero',
       'region-near',
       null,
+      undefined,
     ));
     expect(authServiceMock.registrarse.mock.calls[0]).not.toContainEqual({ latitude: 19, longitude: -99 });
   });

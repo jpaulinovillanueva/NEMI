@@ -11,6 +11,7 @@ interface MapaConPinProps {
   referencia: string;
   onReferenciaChange: (referencia: string) => void;
   titulo: string;
+  iniciarSinPin?: boolean;
 }
 
 const pinIcon = new L.Icon({
@@ -37,10 +38,11 @@ const MapPinSelector: React.FC<MapaConPinProps> = ({
   referencia,
   onReferenciaChange,
   titulo,
+  iniciarSinPin = false,
 }) => {
   const { ubicacion: ubicacionActual } = useGeolocalizacion();
   const [pinSeleccionado, setPinSeleccionado] = useState<{ lat: number; lng: number } | null>(
-    Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null
+    !iniciarSinPin && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null
   );
 
   const handleMapClick = useCallback((newLat: number, newLng: number) => {

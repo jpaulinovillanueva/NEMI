@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { authService, type RolRegistroPublico } from '../../services/auth';
+import { authService, type DatosComercioRegistro, type RolRegistroPublico } from '../../services/auth';
 import { rolService } from '../../services/rol';
 import { supabase } from '../../config/supabase';
 import { useAuthStore } from '../../stores';
 import type { Perfil, Region } from '../../types/database';
+import MapPinSelector from '../common/MapPinSelector';
 
 type RegionDisponible = Pick<Region, 'id' | 'nombre' | 'estado' | 'lat_centro' | 'lng_centro'>;
-type PasoRegion = 'formulario' | 'ubicacion' | 'confirmacion' | 'manual';
+type PasoRegion = 'formulario' | 'ubicacion' | 'confirmacion' | 'manual' | 'datos-comercio' | 'correo-pendiente';
+type DatosComercioFormulario = Omit<DatosComercioRegistro, 'lat' | 'lng'> & {
+  lat: number | null;
+  lng: number | null;
+};
 
 const gradosARadianes = (grados: number) => grados * Math.PI / 180;
 
@@ -33,6 +38,14 @@ export const RegistroForm: React.FC = () => {
   const [cargando, setCargando] = useState(false);
   const [mostrandoContrasena, setMostrandoContrasena] = useState(false);
   const [errorRegistro, setErrorRegistro] = useState<string | null>(null);
+  const [datosComercio, setDatosComercio] = useState<DatosComercioFormulario>({
+    nombre_establecimiento: '',
+    lat: null,
+    lng: null,
+    direccion_local: '',
+    horario_apertura: '',
+    horario_cierre: '',
+  });
   const [formData, setFormData] = useState<{
     email: string;
     password: string;
@@ -75,7 +88,7 @@ export const RegistroForm: React.FC = () => {
     };
   }, []);
 
-  const crearCuenta = async (regionId: string) => {
+  const crearCuenta = async (regionId: string, comercio?: DatosComercioRegistro) => {
     setCargando(true);
     setErrorRegistro(null);
     try {
@@ -87,9 +100,14 @@ export const RegistroForm: React.FC = () => {
         formData.tipoUsuario,
         regionId,
         null,
+        comercio,
       );
       if (!result.user) {
         throw new Error('registration-failed');
+      }
+      if (!result.session) {
+        setPasoRegion('correo-pendiente');
+        return;
       }
 
       let perfil: Perfil | null;
@@ -108,6 +126,35 @@ export const RegistroForm: React.FC = () => {
     } finally {
       setCargando(false);
     }
+  };
+
+  const continuarConRegion = (regionId: string) => {
+    setRegionCandidataId(regionId);
+    if (formData.tipoUsuario === 'comercio') {
+      setDatosComercio(current => ({ ...current, lat: null, lng: null }));
+      setPasoRegion('datos-comercio');
+      return;
+    }
+    void crearCuenta(regionId);
+  };
+
+  const registrarComercio = () => {
+    if (
+      datosComercio.lat === null
+      || datosComercio.lng === null
+      || !datosComercio.nombre_establecimiento.trim()
+      || !datosComercio.direccion_local.trim()
+      || !datosComercio.horario_apertura
+      || !datosComercio.horario_cierre
+    ) {
+      setErrorRegistro('Marca en el mapa dónde está tu comercio y completa sus datos.');
+      return;
+    }
+    void crearCuenta(regionCandidataId, {
+      ...datosComercio,
+      lat: datosComercio.lat,
+      lng: datosComercio.lng,
+    });
   };
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -309,11 +356,11 @@ export const RegistroForm: React.FC = () => {
             <p className="text-lg text-gray-800">{regionCandidata.estado}</p>
             <button
               type="button"
-              onClick={() => void crearCuenta(regionCandidata.id)}
+              onClick={() => continuarConRegion(regionCandidata.id)}
               disabled={cargando}
               className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
             >
-              {cargando ? 'Creando cuenta...' : 'Sí, es correcto'}
+              {formData.tipoUsuario === 'comercio' ? 'Continuar con los datos del comercio' : 'Sí, es correcto'}
             </button>
             <button
               type="button"
@@ -353,15 +400,117 @@ export const RegistroForm: React.FC = () => {
                 <button
                   type="button"
                   disabled={!regionManualId || cargando}
-                  onClick={() => void crearCuenta(regionManualId)}
+                  onClick={() => continuarConRegion(regionManualId)}
                   className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
                 >
-                  {cargando ? 'Creando cuenta...' : 'Continuar con esta región'}
+                  {formData.tipoUsuario === 'comercio' ? 'Continuar con los datos del comercio' : 'Continuar con esta región'}
                 </button>
               </>
             ) : (
               <p className="text-lg text-gray-800">No hay regiones operativas disponibles por ahora. Inténtalo más tarde.</p>
             )}
+          </section>
+        )}
+
+        {pasoRegion === 'datos-comercio' && regionCandidata && (
+          <section aria-labelledby="datos-comercio-titulo" className="space-y-5">
+            <h2 id="datos-comercio-titulo" className="text-2xl font-bold text-gray-950">Datos de tu comercio</h2>
+            <p className="text-lg text-gray-800">
+              En la región {regionCandidata.nombre}, marca el local en el mapa. El teléfono será el que ya registraste.
+            </p>
+            <div>
+              <label htmlFor="registro-comercio-nombre" className="mb-1 block text-lg font-semibold text-gray-900">
+                Nombre del comercio
+              </label>
+              <input
+                id="registro-comercio-nombre"
+                value={datosComercio.nombre_establecimiento}
+                onChange={event => setDatosComercio(current => ({
+                  ...current,
+                  nombre_establecimiento: event.target.value,
+                }))}
+                required
+                className="w-full rounded-lg border border-gray-500 px-4 py-3 text-lg text-gray-950"
+              />
+            </div>
+            <MapPinSelector
+              lat={regionCandidata.lat_centro}
+              lng={regionCandidata.lng_centro}
+              iniciarSinPin
+              referencia={datosComercio.direccion_local}
+              onReferenciaChange={direccion_local => setDatosComercio(current => ({ ...current, direccion_local }))}
+              titulo="Ubica tu comercio"
+              onUbicacionSeleccionada={(lat, lng) => setDatosComercio(current => ({ ...current, lat, lng }))}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="registro-horario-apertura" className="mb-1 block font-semibold text-gray-900">
+                  Abre a las
+                </label>
+                <input
+                  id="registro-horario-apertura"
+                  type="time"
+                  value={datosComercio.horario_apertura}
+                  onChange={event => setDatosComercio(current => ({
+                    ...current,
+                    horario_apertura: event.target.value,
+                  }))}
+                  required
+                  className="w-full rounded-lg border border-gray-500 px-3 py-2 text-lg text-gray-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="registro-horario-cierre" className="mb-1 block font-semibold text-gray-900">
+                  Cierra a las
+                </label>
+                <input
+                  id="registro-horario-cierre"
+                  type="time"
+                  value={datosComercio.horario_cierre}
+                  onChange={event => setDatosComercio(current => ({
+                    ...current,
+                    horario_cierre: event.target.value,
+                  }))}
+                  required
+                  className="w-full rounded-lg border border-gray-500 px-3 py-2 text-lg text-gray-950"
+                />
+              </div>
+            </div>
+            <p role="status" className="text-lg text-gray-800">
+              {datosComercio.lat === null || datosComercio.lng === null
+                ? 'Toca el mapa para marcar el local.'
+                : 'Ubicación del local marcada.'}
+            </p>
+            <button
+              type="button"
+              onClick={registrarComercio}
+              disabled={
+                cargando
+                || datosComercio.lat === null
+                || datosComercio.lng === null
+                || !datosComercio.direccion_local.trim()
+                || !datosComercio.horario_apertura
+                || !datosComercio.horario_cierre
+              }
+              className="min-h-14 w-full rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white disabled:opacity-60"
+            >
+              {cargando ? 'Creando cuenta...' : 'Crear cuenta de comercio'}
+            </button>
+          </section>
+        )}
+
+        {pasoRegion === 'correo-pendiente' && (
+          <section aria-labelledby="confirmar-correo-titulo" className="space-y-5" role="status">
+            <h2 id="confirmar-correo-titulo" className="text-2xl font-bold text-gray-950">Revisa tu correo</h2>
+            <p className="text-lg text-gray-800">
+              Te mandamos un mensaje a {formData.email}. Confirma tu correo y después inicia sesión.
+            </p>
+            <Link
+              to="/login"
+              className="inline-flex min-h-14 w-full items-center justify-center rounded-lg bg-green-800 px-4 py-3 text-lg font-bold text-white"
+            >
+              Ir a iniciar sesión
+            </Link>
           </section>
         )}
 
